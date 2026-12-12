@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 SUPPORTED = ("ru", "en", "es", "de", "fr", "pt", "zh", "ar", "hi", "tr")
-DEFAULT_LOCALE = "en"
+DEFAULT_LOCALE = "ru"
 LEGACY_FALLBACK_LOCALE = "ru"
 
 LANGUAGE_LABELS = {
@@ -588,7 +588,8 @@ def remember_locale(user: dict, state: dict) -> str:
     key = str(user_id)
     if locales.get(key) not in SUPPORTED:
         raw_language = user.get("language_code")
-        locales[key] = canonical_locale(raw_language) if raw_language else LEGACY_FALLBACK_LOCALE
+        cand = canonical_locale(raw_language) if raw_language else LEGACY_FALLBACK_LOCALE
+        locales[key] = "ru" if cand == "en" else cand
     return locales[key]
 def set_locale(state: dict, user_id: int, locale: str) -> str:
     if locale not in SUPPORTED:

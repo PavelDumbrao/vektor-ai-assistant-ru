@@ -183,7 +183,7 @@ def test_capability_states_report_bounded_live_readiness(monkeypatch, tmp_path):
     assert rows["web-search"]["health"] == "healthy"
     assert rows["maton"]["health"] == "unknown"
     assert rows["maton"]["reason"] == "external_check_required"
-    assert rows["finance"]["health"] == "planned"
+    assert rows["finance"]["health"] == "disabled"
     serialized = json.dumps(result)
     assert "maton-test-secret" not in serialized
     assert str(tmp_path) not in serialized
@@ -339,7 +339,7 @@ def test_capability_action_rejects_connection_consent_and_planned_targets(monkey
     for capability, error in (
         ("maton", "capability_requires_connection"),
         ("telegram-secretary", "capability_requires_consent"),
-        ("finance", "capability_planned"),
+        ("finance", "capability_action_not_supported"),
     ):
         with pytest.raises(control.ControlError, match=error):
             control._capability_action(42, "pavel", capability, "enable")
@@ -347,7 +347,7 @@ def test_capability_action_rejects_connection_consent_and_planned_targets(monkey
     assert len(jobs) == 3
     assert {item["state"] for item in jobs} == {"rejected"}
     assert {item["error_code"] for item in jobs} == {
-        "capability_requires_connection", "capability_requires_consent", "capability_planned",
+        "capability_requires_connection", "capability_requires_consent", "capability_action_not_supported",
     }
 
 

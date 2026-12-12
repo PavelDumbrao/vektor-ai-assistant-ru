@@ -25,6 +25,11 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+import base64
+import sys as _sys
+if '/opt/proai-hermes-manager' not in _sys.path:
+    _sys.path.insert(0, '/opt/proai-hermes-manager')
+import hermes_billing as _hb
 from typing import Any
 
 import yaml
@@ -46,14 +51,14 @@ MAX_BACKUP_COUNT = 5
 INITDATA_MAX_AGE_SECONDS = 60 * 60
 TOKEN_RE = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{20,}$")
 PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")
-SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,80}$")
+SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,160}$")
 SAFE_SECRET_RE = re.compile(r"^[\x21-\x7e]{20,512}$")
 ALLOWED_PERSONAL_SECRETS = frozenset({"MCP_MATON_API_KEY"})
 CAPABILITY_IDS = (
     "finance", "github", "google-workspace", "image-studio", "maton",
     "telegram-secretary", "video-editor", "web-search",
 )
-PLANNED_CAPABILITIES = frozenset({"finance", "github", "google-workspace"})
+PLANNED_CAPABILITIES = frozenset({"github", "google-workspace"})
 CAPABILITY_TOGGLE_TOOLSETS = {
     "image-studio": "image_gen",
     "video-editor": "video_editor",
@@ -742,7 +747,7 @@ def _owned_item(user_id: int, profile: str) -> dict[str, Any]:
 
 def _public_hermes(item: dict[str, Any]) -> dict[str, Any]:
     profile = item["profile"]
-    return {**item, "health": _health(profile)}
+    return {**item, "health": _health(profile), "billing": _hb.get_profile_billing_public(profile)}
 
 
 def _profile_paths(profile: str) -> tuple[pwd.struct_passwd, Path, Path]:
@@ -1076,6 +1081,14 @@ def _zoom_binding(profile: str, requested_connection_id: str = "") -> dict[str, 
     }
     _ensure_action_dir(ZOOM_BINDINGS_DIR)
     _atomic_root_json(ZOOM_BINDINGS_DIR / f"{profile}.json", binding)
+    existing_bp = Path(entry.pw_dir) / ".hermes/zoom-native/binding.json"
+    if existing_bp.is_file() and not existing_bp.is_symlink():
+        try:
+            prev_b = json.loads(existing_bp.read_text(encoding="utf-8"))
+            if isinstance(prev_b, dict) and "delivery" in prev_b:
+                binding["delivery"] = prev_b["delivery"]
+        except Exception:
+            pass
     with ProfileFs(profile, entry) as fs:
         fs.ensure_dir("zoom-native", mode=0o700)
         fs.write_text("zoom-native/binding.json", json.dumps(binding, ensure_ascii=False, sort_keys=True, indent=2) + "\n")
@@ -1227,6 +1240,14 @@ def _capability_states(profile: str) -> dict[str, Any]:
     service_active = _service_state(profile) == "active"
 
     rows = [_capability_row(item, False, False, "planned", "planned") for item in sorted(PLANNED_CAPABILITIES)]
+
+    fin_marker = hermes / "plugins/finance-cfo/plugin.yaml"
+    fin_installed = fin_marker.is_file() and not fin_marker.is_symlink()
+    fin_enabled = fin_installed and "finance-cfo" in plugins and "finance_cfo" not in disabled
+    if fin_enabled:
+        rows.append(_capability_row("finance", True, True, "healthy" if service_active else "degraded", "ready" if service_active else "runtime_unavailable"))
+    else:
+        rows.append(_capability_row("finance", fin_installed, False, "disabled", "disabled" if fin_installed else "not_installed"))
 
     image_cfg = config.get("image_gen") or {}
     image_provider = str(image_cfg.get("provider") or "") if isinstance(image_cfg, dict) else ""
@@ -2125,6 +2146,14 @@ def dispatch(payload: dict[str, Any]) -> dict[str, Any]:
     if op == "zoom_webhook_event":
         event = payload.get("event")
         return _queue_zoom_event(event if isinstance(event, dict) else {})
+    if op == "prodamus_webhook":
+        raw_bytes = base64.b64decode(str(payload.get("raw_b64") or ""))
+        hdrs = {"Content-Type": str(payload.get("content_type") or ""), "Sign": str(payload.get("sign") or "")}
+        try:
+            verified_payload = _hb.verify_prodamus_webhook(hdrs, raw_bytes)
+        except ValueError as exc:
+            raise ControlError(str(exc), 401) from None
+        return _hb.fulfill_prodamus_order(verified_payload)
     if op == "logout":
         token = str(payload.get("session") or "")
         if not token or len(token) > 128:
@@ -2136,8 +2165,19 @@ def dispatch(payload: dict[str, Any]) -> dict[str, Any]:
     sensitive = op in SENSITIVE_OPS
     user_id = _require_session(payload, sensitive=sensitive)
 
+    if op == "get_analytics":
+        if int(user_id) != 450206471:
+            raise ControlError("admin_required", 403)
+        period = str(payload.get("period") or "month").strip().lower()
+        if period not in {"day", "week", "month", "all"}:
+            period = "month"
+        raw = urllib.request.urlopen(f"http://127.0.0.1:21000/analytics?period={period}", timeout=10).read().decode("utf-8")
+        return json.loads(raw)
     if op == "list_hermes":
         return {"items": [_public_hermes(item) for item in _owned_items(user_id)]}
+    if op == "create_trial_link":
+        lobj = _hb.ensure_trial_payment_link(user_id)
+        return {"payment_url": lobj["payment_url"], "amount_rub": lobj["amount_rub"], "month_price_rub": _hb.MONTH_PRICE_RUB}
     if op == "accept_workspace_invite":
         try:
             res = _ws_accept(user_id, str(payload.get("actor_name") or "Участник"), str(payload.get("token") or ""))
@@ -2157,7 +2197,14 @@ def dispatch(payload: dict[str, Any]) -> dict[str, Any]:
         if op == "health_check" and _secret_value(profile, "MCP_MATON_API_KEY"):
             result["maton"] = _maton_status(profile, validate=True)
         return result
+    if op == "get_billing":
+        return _hb.get_profile_billing_public(profile)
+    if op == "create_billing_link":
+        lobj = _hb.ensure_profile_payment_link(profile, user_id, bot_username=str(item.get("bot_username") or ""))
+        return {**_hb.get_profile_billing_public(profile), "payment_url": lobj["payment_url"]}
     if op == "restart":
+        if _hb.get_profile_billing_public(profile).get("status") == "paused":
+            raise ControlError("subscription_paused", 402)
         try:
             res = _restart(profile)
             _audit_op("restart", user_id, profile, "success")
@@ -2222,7 +2269,13 @@ def dispatch(payload: dict[str, Any]) -> dict[str, Any]:
                 _restore_secret_backup(profile, backup)
                 raise
             _audit_op("set_secret", user_id, profile, "success", details={"secret": name})
-            return {"secret": _secret_status(profile, name), "connection": _maton_status(profile), "restart_required": True}
+            restart_req = True
+            try:
+                _restart(profile)
+                restart_req = False
+            except Exception:
+                restart_req = True
+            return {"secret": _secret_status(profile, name), "connection": _maton_status(profile), "restart_required": restart_req}
         except Exception as exc:
             _audit_op("set_secret", user_id, profile, "failed", details={"secret": name, "error": str(exc)})
             raise

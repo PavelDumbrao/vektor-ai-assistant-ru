@@ -36,7 +36,7 @@ PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")
 SECRET_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,80}$")
 ALLOWED_PERSONAL_SECRETS = frozenset({"MCP_MATON_API_KEY"})
 CATALOG_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
-_HANDLER_SEMAPHORE = threading.Semaphore(32)
+_HANDLER_SEMAPHORE = threading.Semaphore(128)
 
 
 class ApiError(RuntimeError):
@@ -291,8 +291,13 @@ def route(method: str, path: str, body: dict[str, Any], headers: Any) -> tuple[i
     if method == "POST" and path.startswith("/v1/invites/") and path.endswith("/accept"):
         token=path[len("/v1/invites/"):-len("/accept")].strip("/")
         return 200, call_control({"op":"accept_workspace_invite","session":session,"token":token,"actor_name":str(body.get("actor_name") or "Участник")})
+    m_an = re.fullmatch(r"/v1/analytics(?:/(day|week|month|all))?", path)
+    if method == "GET" and m_an:
+        return 200, call_control({"op": "get_analytics", "session": session, "period": m_an.group(1) or "month"})
     if method == "GET" and path == "/v1/hermes":
         return 200, call_control({"op": "list_hermes", "session": session})
+    if method == "POST" and path == "/v1/trial-link":
+        return 200, call_control({"op": "create_trial_link", "session": session})
     match = re.fullmatch(r"/v1/hermes/([a-z0-9][a-z0-9_-]{1,39})(?:/(.*))?", path)
     if not match:
         raise ApiError("not_found", 404)
@@ -304,6 +309,10 @@ def route(method: str, path: str, body: dict[str, Any], headers: Any) -> tuple[i
         return 200, call_control({"op": "get_hermes", **base})
     if method == "GET" and suffix == "health":
         return 200, call_control({"op": "health", **base})
+    if method == "GET" and suffix == "billing":
+        return 200, call_control({"op": "get_billing", **base})
+    if method == "POST" and suffix == "billing/link":
+        return 200, call_control({"op": "create_billing_link", **base})
     if method == "POST" and suffix == "health-check":
         return 200, call_control({"op": "health_check", **base})
     if method == "POST" and suffix == "restart":
@@ -454,9 +463,39 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._json(500, {"ok": False, "error": "internal_error"})
 
+    def _prodamus_webhook(self) -> None:
+        import base64
+        try:
+            raw = self._raw_body()
+            sign_hdr = ""
+            for h_name in ("Sign", "sign", "X-Prodamus-Sign"):
+                v = self.headers.get(h_name)
+                if v:
+                    sign_hdr = str(v).strip()
+                    break
+            ct = str(self.headers.get("Content-Type") or "")
+            result = call_control({
+                "op": "prodamus_webhook",
+                "raw_b64": base64.b64encode(raw).decode("ascii"),
+                "content_type": ct,
+                "sign": sign_hdr,
+            }, timeout=20.0)
+            self._json(200, {"ok": True, "result": result})
+        except ApiError as exc:
+            self._json(exc.status, {"ok": False, "error": exc.code})
+        except Exception:
+            self._json(500, {"ok": False, "error": "internal_error"})
+
     def _static(self) -> None:
+        import shutil
         path = urllib_path(self.path)
-        mapping = {"/": "index.html", "/app.js": "app.js", "/styles.css": "styles.css"}
+        mapping = {
+            "/": "index.html",
+            "/app.js": "app.js",
+            "/styles.css": "styles.css",
+            "/guides/telegram-business.mp4": "guides/telegram-business.mp4",
+            "/guides/maton-setup.mp4": "guides/maton-setup.mp4",
+        }
         name = mapping.get(path)
         if name is None:
             self.send_error(404)
@@ -465,18 +504,55 @@ class Handler(BaseHTTPRequestHandler):
         if file.is_symlink() or not file.is_file():
             self.send_error(404)
             return
-        raw = file.read_bytes()
-        self.send_response(200)
-        self._security_headers()
+        total = file.stat().st_size
+        ctype = (mimetypes.guess_type(name)[0] or "application/octet-stream") + ("; charset=utf-8" if name.endswith((".html", ".js", ".css")) else "")
         csp = (
-            "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
+            "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+            "img-src 'self' data:; media-src 'self'; "
             "frame-ancestors https://web.telegram.org https://*.telegram.org; base-uri 'none'; form-action 'none'; object-src 'none'"
         )
+        range_hdr = self.headers.get("Range")
+        if name.endswith(".mp4") and range_hdr and range_hdr.startswith("bytes="):
+            m = re.match(r"^bytes=(\d*)-(\d*)$", range_hdr.strip())
+            if m:
+                start = int(m.group(1)) if m.group(1) else 0
+                end = int(m.group(2)) if m.group(2) else total - 1
+                end = min(end, total - 1)
+                if 0 <= start <= end < total:
+                    length = end - start + 1
+                    self.send_response(206)
+                    self._security_headers()
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                    self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    with file.open("rb") as fh:
+                        fh.seek(start)
+                        rem = length
+                        while rem > 0:
+                            chunk = fh.read(min(65536, rem))
+                            if not chunk:
+                                break
+                            try:
+                                self.wfile.write(chunk)
+                            except (BrokenPipeError, ConnectionResetError):
+                                break
+                            rem -= len(chunk)
+                    return
+        self.send_response(200)
+        self._security_headers()
         self.send_header("Content-Security-Policy", csp)
-        self.send_header("Content-Type", (mimetypes.guess_type(name)[0] or "application/octet-stream") + ("; charset=utf-8" if name.endswith((".html", ".js", ".css")) else ""))
-        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Content-Type", ctype)
+        if name.endswith(".mp4"):
+            self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(total))
         self.end_headers()
-        self.wfile.write(raw)
+        try:
+            with file.open("rb") as fh:
+                shutil.copyfileobj(fh, self.wfile, length=65536)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_GET(self) -> None:
         if urllib_path(self.path).startswith("/v1/") or urllib_path(self.path) == "/healthz":
@@ -485,8 +561,12 @@ class Handler(BaseHTTPRequestHandler):
             self._static()
 
     def do_POST(self) -> None:
-        if urllib_path(self.path) == "/v1/webhooks/zoom":
+        p = urllib_path(self.path)
+        if p == "/v1/webhooks/zoom":
             self._zoom_webhook()
+            return
+        if p == "/v1/webhooks/prodamus":
+            self._prodamus_webhook()
             return
         self._api()
 
@@ -519,7 +599,15 @@ class BoundedThreadingMixIn:
             finally:
                 self.shutdown_request(request)
             return
-        super().process_request(request, client_address)
+        try:
+            _sup = getattr(super(), 'process_request', None)
+            if _sup is not None:
+                _sup(request, client_address)
+            else:
+                _HANDLER_SEMAPHORE.release()
+        except Exception:
+            _HANDLER_SEMAPHORE.release()
+            raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
@@ -532,7 +620,7 @@ class BoundedThreadingHTTPServer(BoundedThreadingMixIn, ThreadingHTTPServer):
     daemon_threads = True
 
 
-class BoundedThreadingUnixHTTPServer(BoundedThreadingMixIn, socketserver.UnixStreamServer):
+class BoundedThreadingUnixHTTPServer(BoundedThreadingMixIn, socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 

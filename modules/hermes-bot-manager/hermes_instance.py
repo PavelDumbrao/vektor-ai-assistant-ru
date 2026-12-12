@@ -13,7 +13,7 @@ from typing import Any
 SCHEMA_VERSION = 1
 OWNER_RE = re.compile(r"^h[1-9][0-9]{4,18}$")
 BOT_USERNAME_RE = re.compile(r"^[a-z0-9_]{5,32}$")
-RELEASE_RE = re.compile(r"^hermes-[A-Za-z0-9_.-]{1,80}$")
+RELEASE_RE = re.compile(r"^hermes-[A-Za-z0-9_.-]{1,160}$")
 PACKAGE_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 UPDATE_CHANNELS = frozenset({"canary", "preview", "stable", "pinned"})
 DESIRED_STATES = frozenset({"running", "paused"})

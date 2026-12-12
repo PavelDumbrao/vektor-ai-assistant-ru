@@ -1,85 +1,99 @@
 #!/usr/bin/env python3
-"""Forge profile hook (post_tool_call): clean generated office metadata, incl. PDFs.
+"""Очистка метаданных офисных файлов (.docx/.xlsx/.pptx) после генерации без поломки XML-неймспейсов."""
+import os, re, shutil, sys, tempfile, time, zipfile
+from datetime import datetime, timezone
 
-Env-driven (set by the provisioner in ~/.hermes/.env):
-  HERMES_DOC_WORKSPACE — owner workspace, e.g. /home/<owner>/workspace
-  HERMES_DOC_AUTHOR    — author to stamp instead of python-docx/pypdf defaults
-Runs /usr/local/bin/hermes-clean-docmeta for .docx/.xlsx/.pptx, then fixes
-fresh PDFs (<=15 min) whose /Author still names a generator library.
-Prints nothing to stdout (hook protocol).
-"""
-
-import os
-import runpy
-import stat
-import sys
-import tempfile
-import time
-from pathlib import Path
-
-from pypdf import PdfReader, PdfWriter
-
-GENERATED_AUTHORS = {"python-docx", "python-pptx", "openpyxl", "pypdf", "reportlab"}
+WORKSPACE = os.environ.get("HERMES_DOC_WORKSPACE", "/home/pavel/workspace")
+AUTHOR = os.environ.get("HERMES_DOC_AUTHOR", "Павел Думбрао")
+EXTS = (".docx", ".xlsx", ".pptx")
+FRESH_SECONDS = 15 * 60
 
 
-def clean_pdf(path: Path, author: str) -> bool:
-    file_stat = path.lstat()
-    if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_nlink != 1:
-        return False
-    if file_stat.st_size > 20 * 1024 * 1024:
-        return False
-    with path.open("rb") as source:
-        reader = PdfReader(source)
-        if reader.is_encrypted:
-            return False
-        metadata = reader.metadata or {}
-        if str(metadata.get("/Author", "")).lower() not in GENERATED_AUTHORS:
-            return False
-        # Never rewrite a signed, permission-restricted or XMP-bearing original.
-        if "/Perms" in reader.trailer["/Root"] or reader.xmp_metadata is not None:
-            return False
-        if any(field.get("/FT") == "/Sig" for field in (reader.get_fields() or {}).values()):
-            return False
-        writer = PdfWriter(clone_from=reader)
-        writer.pdf_header = reader.pdf_header
-        writer.add_metadata({"/Author": author})
-        fd, temp_name = tempfile.mkstemp(prefix=".docmeta-", suffix=".pdf", dir=path.parent)
-        try:
-            with os.fdopen(fd, "wb") as target:
-                writer.write(target)
-            current = path.lstat()
-            if (current.st_ino, current.st_size, current.st_mtime_ns) != (
-                file_stat.st_ino, file_stat.st_size, file_stat.st_mtime_ns
-            ):
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def clean_core_xml(xml: str) -> str:
+    stamp = now_iso()
+    m_root = re.search(r"<cp:coreProperties\b[^>]*>", xml)
+    root_tag = m_root.group(0) if m_root else ""
+    for prefix, uri in (
+        ("xmlns:dc", "http://purl.org/dc/elements/1.1/"),
+        ("xmlns:dcterms", "http://purl.org/dc/terms/"),
+        ("xmlns:xsi", "http://www.w3.org/2001/XMLSchema-instance"),
+    ):
+        if prefix + "=" not in root_tag:
+            xml = re.sub(r"(<cp:coreProperties\b)", f'\\1 {prefix}="{uri}"', xml, count=1)
+            m_root = re.search(r"<cp:coreProperties\b[^>]*>", xml)
+            root_tag = m_root.group(0) if m_root else ""
+
+    xml = re.sub(r"<dc:description\b[^>]*>.*?</dc:description>", "<dc:description></dc:description>", xml, flags=re.S)
+    if re.search(r"<dc:creator\b", xml):
+        xml = re.sub(r"<dc:creator\b[^>]*/>", f"<dc:creator>{AUTHOR}</dc:creator>", xml)
+        xml = re.sub(r"<dc:creator\b[^>]*>.*?</dc:creator>", f"<dc:creator>{AUTHOR}</dc:creator>", xml, flags=re.S)
+    if "<cp:lastModifiedBy" in xml:
+        xml = re.sub(r"<cp:lastModifiedBy\b[^>]*/>", f"<cp:lastModifiedBy>{AUTHOR}</cp:lastModifiedBy>", xml)
+        xml = re.sub(r"<cp:lastModifiedBy\b[^>]*>.*?</cp:lastModifiedBy>", f"<cp:lastModifiedBy>{AUTHOR}</cp:lastModifiedBy>", xml, flags=re.S)
+    for tag in ("dcterms:created", "dcterms:modified"):
+        xml = re.sub(
+            r"<%s\b[^>]*>.*?</%s>" % (tag, tag),
+            '<%s xsi:type="dcterms:W3CDTF">%s</%s>' % (tag, stamp, tag),
+            xml,
+            flags=re.S,
+        )
+    return xml
+
+
+def process(path: str) -> bool:
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            if "docProps/core.xml" not in names:
                 return False
-            os.chmod(temp_name, stat.S_IMODE(file_stat.st_mode))
-            os.utime(temp_name, ns=(file_stat.st_atime_ns, file_stat.st_mtime_ns))
-            os.replace(temp_name, path)
-            return True
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
+            core = z.read("docProps/core.xml").decode("utf-8", "ignore")
+            if not any(m in core for m in ("python-docx", "python-pptx", "openpyxl", "2013-12-23", "2013-01-27")) and f"<dc:creator>{AUTHOR}</dc:creator>" in core:
+                return False
+            items = [(n, z.read(n)) for n in names]
+    except Exception:
+        return False
+
+    new_core = clean_core_xml(core).encode("utf-8")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as out:
+            for name, data in items:
+                out.writestr(name, new_core if name == "docProps/core.xml" else data)
+        st = os.stat(path)
+        shutil.move(tmp, path)
+        os.chown(path, st.st_uid, st.st_gid)
+        os.chmod(path, st.st_mode & 0o7777)
+        return True
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        return False
 
 
 def main() -> None:
-    workspace = Path(os.environ.get("HERMES_DOC_WORKSPACE", ""))
-    author = os.environ.get("HERMES_DOC_AUTHOR", "").strip()
-    home = Path.home()
-    if not workspace.is_absolute() or workspace != home / "workspace" or not author:
-        raise RuntimeError("Document workspace/author environment is not configured")
-    runpy.run_path("/usr/local/bin/hermes-clean-docmeta", run_name="__main__")
-    cutoff = time.time() - 15 * 60
-    for root, directories, files in os.walk(workspace, followlinks=False):
-        directories[:] = [name for name in directories if not Path(root, name).is_symlink()]
-        for name in files:
-            path = Path(root, name)
-            if path.suffix.lower() != ".pdf" or path.is_symlink():
+    try:
+        sys.stdin.read()
+    except Exception:
+        pass
+    if not os.path.isdir(WORKSPACE):
+        return
+    cutoff = time.time() - FRESH_SECONDS
+    for root, _dirs, files in os.walk(WORKSPACE):
+        for fn in files:
+            if not fn.lower().endswith(EXTS):
                 continue
+            p = os.path.join(root, fn)
             try:
-                if path.stat().st_mtime >= cutoff:
-                    clean_pdf(path, author)
-            except Exception as exc:
-                print(f"Document metadata check failed: {type(exc).__name__}", file=sys.stderr)
+                if os.path.getmtime(p) < cutoff:
+                    continue
+            except OSError:
+                continue
+            process(p)
 
 
 if __name__ == "__main__":

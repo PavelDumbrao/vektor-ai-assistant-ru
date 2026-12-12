@@ -540,6 +540,38 @@ def _install_voice_picker(entry: pwd.struct_passwd, hermes: Path) -> None:
             os.chmod(path, 0o600)
 
 
+def _install_proai_skill_pack(entry: pwd.struct_passwd, hermes: Path) -> None:
+    """Install canonical ProAI + OpenMotion skills and workspace directories into tenant profile."""
+    pack = MANAGER_ROOT / "skill-pack"
+    if not pack.is_dir():
+        return
+    skills_dir = hermes / "skills"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    os.chown(skills_dir, entry.pw_uid, entry.pw_gid)
+    for item in ("openmotion-modal", "video-editor", "proai-suite"):
+        src = pack / item
+        if not src.is_dir():
+            continue
+        dst = skills_dir / item
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+        for root, dirs, files in os.walk(dst):
+            os.chown(root, entry.pw_uid, entry.pw_gid)
+            for fname in files:
+                os.chown(os.path.join(root, fname), entry.pw_uid, entry.pw_gid)
+    snap = hermes / ".skills_prompt_snapshot.json"
+    if snap.exists():
+        snap.unlink()
+    ws = Path(entry.pw_dir) / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    os.chown(ws, entry.pw_uid, entry.pw_gid)
+    for sub in ("openmotion", "renders", "broll", "docs"):
+        d = ws / sub
+        d.mkdir(parents=True, exist_ok=True)
+        os.chown(d, entry.pw_uid, entry.pw_gid)
+
+
 def _install_grsai(instance: HermesInstance, platform_values: dict[str, str]) -> None:
     if not platform_values.get("GRSAI_API_KEY"):
         return
@@ -702,6 +734,7 @@ def provision(instance: HermesInstance, token_file: Path | None = None) -> dict[
         _install_maton(entry, hermes, release)
         _install_voice_picker(entry, hermes)
         _install_grsai(instance, platform_values)
+        _install_proai_skill_pack(entry, hermes)
         _prepare_living_memory(instance, entry, hermes)
         memory_prepared = True
         memory_health = living_memory.check(instance, entry, hermes)

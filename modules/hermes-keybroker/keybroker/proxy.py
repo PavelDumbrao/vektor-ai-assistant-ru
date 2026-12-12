@@ -141,6 +141,7 @@ def filter_request_headers(
             "x-real-ip",
             "via",
             "accept-encoding",
+            "x-group",
         ):
             continue
         if k_lower.startswith("x-forwarded-"):
@@ -150,6 +151,8 @@ def filter_request_headers(
     # Set our identity encoding and route auth
     out["Accept-Encoding"] = "identity"
     out[route.auth.header] = route.auth.format.format(key=api_key)
+    for hk, hv in getattr(route, "extra_headers", {}).items():
+        out[hk] = hv
     return out
 
 
@@ -534,6 +537,129 @@ async def handle_stt_request(
     return web.json_response({"error": error_code}, status=last_status)
 
 
+
+
+async def handle_vibi_elevenlabs_tts(
+    request: web.Request,
+    route: Route,
+    subpath: str,
+    vibi_key: str,
+    lane: Lane,
+    usage_tracker: UsageTracker,
+    session: ClientSession,
+    start_time: float,
+    cached_body: bytes | None = None,
+    reserved_chars: int = 0,
+) -> web.Response:
+    """Translate synchronous ElevenLabs SDK POST /v1/text-to-speech/{voice_id} into Vibi async submit+poll+download."""
+    import asyncio
+    import re
+    from aiohttp import ClientTimeout
+    raw_body = cached_body if cached_body is not None else await request.read()
+    req_bytes = len(raw_body)
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("not_dict")
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+
+    m_vid = re.match(r"^/v1/text-to-speech/([A-Za-z0-9]+)", subpath)
+    if not m_vid:
+        return web.json_response({"error": "invalid_voice_path"}, status=400)
+    voice_id = m_vid.group(1)
+
+    payload.setdefault("language_code", "ru")
+    payload.setdefault("provider", "elevenlabs")
+    # Vibi supports eleven_v4, eleven_v4_turbo, eleven_v3, eleven_multilingual_v2, eleven_flash_v2_5
+    model_id = str(payload.get("model_id") or "eleven_v4_turbo")
+    payload["model_id"] = model_id
+
+    hdrs = {
+        "xi-api-key": vibi_key,
+        "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
+        "User-Agent": "ProAIKeyBroker/1.0",
+    }
+    def _decode_json_bytes(raw_b: bytes, ce: str) -> dict:
+        import gzip
+        import zlib
+        ce_l = (ce or "").lower()
+        if "gzip" in ce_l or raw_b[:2] == b"\x1f\x8b":
+            raw_b = gzip.decompress(raw_b)
+        elif "deflate" in ce_l:
+            raw_b = zlib.decompress(raw_b)
+        return json.loads(raw_b.decode("utf-8"))
+
+    vibi_base = os.environ.get("VIBI_API_BASE", "https://api.vibi.pro").rstrip("/")
+    try:
+        async with session.post(f"{vibi_base}/v1/text-to-speech/{voice_id}", json=payload, headers=hdrs, timeout=ClientTimeout(total=30)) as resp:
+            sub_status = resp.status
+            sub_bytes = await resp.read()
+            ctype = resp.headers.get("Content-Type", "")
+            # If Vibi ever returns direct audio bytes on 200
+            if sub_status == 200 and ctype.startswith("audio/"):
+                duration_ms = int((time.time() - start_time) * 1000)
+                usage_tracker.record(RequestRecord(
+                    ts=time.time(), client=lane.client, port=lane.port, route=route.prefix, kind=route.kind,
+                    method=request.method, path=request.path, status=200, req_bytes=req_bytes,
+                    resp_bytes=len(sub_bytes), duration_ms=duration_ms, chars=reserved_chars, model=model_id,
+                ))
+                log_request(lane.client, lane.port, route.prefix, 200, duration_ms, 0, 0, reserved_chars, model_id, "")
+                return web.Response(body=sub_bytes, status=200, content_type="audio/mpeg")
+            if sub_status not in (200, 201, 202):
+                duration_ms = int((time.time() - start_time) * 1000)
+                usage_tracker.record(RequestRecord(
+                    ts=time.time(), client=lane.client, port=lane.port, route=route.prefix, kind=route.kind,
+                    method=request.method, path=request.path, status=sub_status, req_bytes=req_bytes,
+                    resp_bytes=len(sub_bytes), duration_ms=duration_ms, error=f"vibi_submit_{sub_status}",
+                ))
+                return web.Response(body=sub_bytes, status=sub_status, content_type="application/json")
+            sub_json = _decode_json_bytes(sub_bytes, resp.headers.get("Content-Encoding", ""))
+            task_id = str(sub_json.get("id") or sub_json.get("task_id") or "").strip()
+            if not task_id:
+                return web.json_response({"error": "vibi_missing_task_id"}, status=502)
+
+        deadline = time.monotonic() + 75.0
+        audio_url = ""
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.9)
+            async with session.get(f"{vibi_base}/v1/history/{task_id}", headers=hdrs, timeout=ClientTimeout(total=15)) as presp:
+                if presp.status != 200:
+                    continue
+                pdata = _decode_json_bytes(await presp.read(), presp.headers.get("Content-Encoding", ""))
+                st = str(pdata.get("status") or "").lower()
+                if st == "completed":
+                    res_obj = pdata.get("result") or {}
+                    audio_url = str(res_obj.get("audio_url") or pdata.get("audio_url") or "").strip()
+                    break
+                if st in ("failed", "error", "cancelled"):
+                    return web.json_response({"error": "vibi_tts_failed", "detail": str(pdata.get("error") or st)[:160]}, status=502)
+
+        if not audio_url:
+            return web.json_response({"error": "vibi_tts_timeout"}, status=504)
+        if audio_url.startswith("/"):
+            audio_url = vibi_base + audio_url
+
+        async with session.get(audio_url, headers={"User-Agent": "ProAIKeyBroker/1.0", "Accept-Encoding": "identity"}, timeout=ClientTimeout(total=45)) as aresp:
+            if aresp.status != 200:
+                return web.json_response({"error": f"vibi_audio_fetch_{aresp.status}"}, status=502)
+            mp3_bytes = await aresp.read()
+
+        duration_ms = int((time.time() - start_time) * 1000)
+        usage_tracker.record(RequestRecord(
+            ts=time.time(), client=lane.client, port=lane.port, route=route.prefix, kind=route.kind,
+            method=request.method, path=request.path, status=200, req_bytes=req_bytes,
+            resp_bytes=len(mp3_bytes), duration_ms=duration_ms, chars=reserved_chars, model=model_id,
+        ))
+        log_request(lane.client, lane.port, route.prefix, 200, duration_ms, 0, 0, reserved_chars, model_id, "")
+        return web.Response(body=mp3_bytes, status=200, content_type="audio/mpeg")
+    except Exception as exc:
+        duration_ms = int((time.time() - start_time) * 1000)
+        log_request(lane.client, lane.port, route.prefix, 502, duration_ms, 0, 0, 0, model_id, type(exc).__name__)
+        return web.json_response({"error": f"vibi_proxy_error:{type(exc).__name__}"}, status=502)
+
+
 async def handle_generic_streaming(
     request: web.Request,
     route: Route,
@@ -603,6 +729,45 @@ async def handle_generic_streaming(
             if req_bytes > max_bytes:
                 raise PayloadTooLargeError()
             yield chunk
+
+    req_model_hint: str | None = None
+    if (
+        cached_body is None
+        and route.kind == "openai"
+        and request.method.upper() == "POST"
+        and subpath in ("/chat/completions", "/messages", "/responses")
+        and (request.content_length is None or request.content_length <= 8 * 1024 * 1024)
+    ):
+        raw_in = await request.read()
+        req_bytes = len(raw_in)
+        if req_bytes > max_bytes:
+            return web.json_response({"error": "payload_too_large"}, status=413)
+        try:
+            jbody = json.loads(raw_in.decode("utf-8"))
+            if isinstance(jbody, dict):
+                body_mutated = False
+                raw_req_model = str(jbody.get("model") or "").strip()
+                allowed_m = getattr(route, "allowed_models", None) or []
+                default_m = getattr(route, "default_model", "") or (allowed_m[0] if allowed_m else "")
+                if allowed_m and raw_req_model not in allowed_m and default_m:
+                    logger.warning(
+                        "security_model_pinned client=%s route=%s rejected_model=%r pinned_to=%r",
+                        lane.client, route.prefix, raw_req_model, default_m,
+                    )
+                    jbody["model"] = default_m
+                    raw_req_model = default_m
+                    body_mutated = True
+                if raw_req_model:
+                    req_model_hint = raw_req_model
+                if subpath == "/chat/completions" and jbody.get("stream") is True and "stream_options" not in jbody:
+                    jbody["stream_options"] = {"include_usage": True}
+                    body_mutated = True
+                if body_mutated:
+                    raw_in = json.dumps(jbody, ensure_ascii=False).encode("utf-8")
+                    req_bytes = len(raw_in)
+        except Exception:
+            pass
+        cached_body = raw_in
 
     if cached_body is not None:
         data: Any = cached_body
@@ -760,6 +925,17 @@ async def handle_generic_streaming(
         if not error_code and final_status >= 400:
             error_code = f"http_{final_status}"
 
+        if not model and req_model_hint:
+            model = req_model_hint
+        if (
+            route.kind == "openai"
+            and 200 <= final_status < 300
+            and subpath in ("/chat/completions", "/messages", "/responses")
+            and not prompt_tokens
+            and not completion_tokens
+        ):
+            prompt_tokens = max(1, req_bytes // 5)
+            completion_tokens = max(1, resp_bytes // 12)
         usage_tracker.record(
             RequestRecord(
                 ts=time.time(),
@@ -1049,6 +1225,17 @@ def create_lane_handler(
                 if route.kind == "stt" and (subpath == "/audio/transcriptions" or path.endswith("/audio/transcriptions")):
                     return await handle_stt_request(
                         request, route, subpath, api_key, lane, usage_tracker, session, start_time
+                    )
+                if (
+                    route.kind == "elevenlabs"
+                    and request.method.upper() == "POST"
+                    and subpath.startswith("/v1/text-to-speech/")
+                    and os.environ.get("VIBI_API_KEY", "").strip()
+                ):
+                    return await handle_vibi_elevenlabs_tts(
+                        request, route, subpath, os.environ["VIBI_API_KEY"].strip(),
+                        lane, usage_tracker, session, start_time,
+                        cached_body=cached_body, reserved_chars=reserved_chars,
                     )
                 return await handle_generic_streaming(
                     request, route, subpath, api_key, lane, usage_tracker, session, start_time, cached_body=cached_body

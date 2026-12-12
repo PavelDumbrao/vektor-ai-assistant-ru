@@ -14,11 +14,12 @@ CAPTIONS_SCHEMA = {
 
 CAPTION_APPROVE_SCHEMA = {
     "name": "video_editor_caption_approve",
-    "description": "Apply explicit caption corrections and mark the captions proofread. Keep every correction at 4 words or fewer and never merge neighboring chunks; timing belongs to the existing chunk. Call only after reading every caption chunk.",
+    "description": "Apply caption corrections and mark the captions proofread. In opus mode pass plan_id from video_editor_direct(stage=captions) only. Legacy mode: keep every correction at 4 words or fewer and never merge neighboring chunks; timing belongs to the existing chunk. Call only after reading every caption chunk.",
     "parameters": {
         "type": "object",
         "properties": {
             "job_id": {"type": "string"},
+            "plan_id": {"type": "string", "description": "Plan ID from video_editor_direct stage=captions (required in opus mode)."},
             "corrections": {"type": "array", "maxItems": 100, "items": {
                 "type": "object",
                 "properties": {
@@ -35,11 +36,12 @@ CAPTION_APPROVE_SCHEMA = {
 
 CARDS_SCHEMA = {
     "name": "video_editor_cards",
-    "description": "Write timed editorial cards on the output timeline. Use cards to keep the frame changing and to explain beats, not as fake proof of real products/pages.",
+    "description": "Apply motion graphics on the output timeline. In opus mode pass plan_id from video_editor_direct(stage=motion) only. Legacy mode: write timed editorial cards that explain beats, not fake proof of real products/pages.",
     "parameters": {
         "type": "object",
         "properties": {
             "job_id": {"type": "string"},
+            "plan_id": {"type": "string", "description": "Plan ID from video_editor_direct stage=motion (required in opus mode)."},
             "cards": {"type": "array", "maxItems": 30, "items": {
                 "type": "object",
                 "properties": {
@@ -55,7 +57,7 @@ CARDS_SCHEMA = {
                 "required": ["start", "duration", "big"],
             }},
         },
-        "required": ["job_id", "cards"],
+        "required": ["job_id"],
     },
 }
 
@@ -103,12 +105,13 @@ PROOF_SCHEMA = {
 
 SOUND_SCHEMA = {
     "name": "video_editor_sound",
-    "description": "Plan and peak-align SFX from the shared licensed library. gain_scale lets the agent correct audibility after the sound verification gate.",
+    "description": "Apply SFX from the shared licensed library. In opus mode pass plan_id from video_editor_direct(stage=sound) only. Legacy mode: gain_scale corrects audibility after the sound verification gate.",
     "parameters": {
         "type": "object",
         "properties": {
             "job_id": {"type": "string"},
-            "gain_scale": {"type": "number", "minimum": 0.5, "maximum": 1.5, "default": 1.0},
+            "plan_id": {"type": "string", "description": "Plan ID from video_editor_direct stage=sound (required in opus mode)."},
+            "gain_scale": {"type": "number", "minimum": 0.5, "maximum": 1.5, "description": "Legacy mode only."},
         },
         "required": ["job_id"],
     },

@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <link rel="icon" href="data:,">
   <title>Hermes Forge</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -17,8 +18,12 @@
     </header>
 
     <section id="empty-state" class="card hidden">
-      <h2>Hermes пока не найден</h2>
-      <p>Создай или подключи ассистента через @ProAIHermesBot.</p>
+      <h2>Запусти своего AI-сотрудника</h2>
+      <p>Пробный первый месяц со всеми 10 рабочими модулями и обучением — <b>1 490 ₽</b> (далее 5 000 ₽ / мес). Доступ открывается автоматически сразу после оплаты.</p>
+      <div class="actions">
+        <button id="buy-trial-button">Попробовать 1-й месяц — 1 490 ₽</button>
+      </div>
+      <p id="trial-result" class="result"></p>
     </section>
 
     <section id="app" class="hidden">
@@ -28,6 +33,8 @@
         <button class="tab" data-tab="connections" data-requires-hermes>Подключения</button>
         <button class="tab" data-tab="secrets" data-requires-hermes>Секреты</button>
         <button class="tab" data-tab="tools">Инструменты</button>
+        <button class="tab" data-tab="training">Обучение</button>
+        <button id="costs-tab-btn" class="tab hidden" data-tab="costs">Себестоимость</button>
         <button class="tab" data-tab="employees">AI-сотрудники</button>
         <button class="tab" data-tab="kitchen">Kitchen</button>
       </nav>
@@ -52,6 +59,32 @@
           <button id="restart-button" class="danger-soft">Перезапустить</button>
         </div>
         <p id="hermes-result" class="result"></p>
+
+        <div class="card" id="billing-card" style="margin-top:12px">
+          <div class="row-between">
+            <div>
+              <div class="muted">Ежемесячное обслуживание</div>
+              <h2>Подписка — 5 000 ₽ / мес</h2>
+            </div>
+            <span id="billing-pill" class="pill">Проверяю</span>
+          </div>
+          <p id="billing-desc" class="muted">Выделенный изолированный контур, все 10 модулей, голос, визуалы и видеоредактор. Первый пробный месяц для новых профилей — 1 490 ₽.</p>
+          <div class="actions">
+            <button id="pay-subscription-button">Оплатить 5 000 ₽ / мес</button>
+          </div>
+          <p id="billing-result" class="result"></p>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <div class="row-between">
+            <div>
+              <div class="muted">Telegram Bot Ownership</div>
+              <h2>Владение ботом</h2>
+            </div>
+            <span id="ownership-pill" class="pill">Forge</span>
+          </div>
+          <p id="ownership-desc" class="muted">Вы можете закрепить бота за вашим личным Telegram-аккаунтом без потери памяти и базы переписок через раздел «👑 Владение ботом» в @ProAIHermesBot.</p>
+        </div>
       </section>
 
       <section class="panel hidden" data-panel="team" data-requires-hermes>
@@ -135,6 +168,56 @@
         </div>
         <p id="kitchen-result" class="result"></p>
         <div id="kitchen-preview" class="stack hidden"></div>
+      </section>
+      <section class="panel hidden" data-panel="costs">
+        <div class="section-head">
+          <div>
+            <div class="muted">Токены, медиа, Modal и расходы по всему флоту</div>
+            <h2>Себестоимость Hermes</h2>
+          </div>
+          <span id="costs-period-pill" class="pill ok">30 дней</span>
+        </div>
+        <div class="actions" style="margin-bottom:12px">
+          <button class="secondary" data-costs-period="day">Сегодня</button>
+          <button class="secondary" data-costs-period="week">7 дней</button>
+          <button class="secondary" data-costs-period="month">30 дней</button>
+          <button class="secondary" data-costs-period="all">Всё время</button>
+        </div>
+        <div id="costs-summary" class="stack"></div>
+      </section>
+      <section class="panel hidden" data-panel="training">
+        <div class="section-head">
+          <div>
+            <div class="muted">Пошаговые видеоуроки и модули</div>
+            <h2>Обучение Hermes</h2>
+          </div>
+          <span class="pill ok">Декабрь 2026</span>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <div class="muted">Видеоурок 1 · 01:55</div>
+            <h2>Подключение Telegram Business и пассивного секретаря</h2>
+            <p class="muted">Как за 1 минуту подключить бота к рабочим чатам так, чтобы он помнил все договорённости и не сбрасывался из-за лишних прав.</p>
+            <video controls preload="metadata" playsinline style="width:100%;border-radius:12px;margin-top:8px;background:#000" src="/guides/telegram-business.mp4"></video>
+          </div>
+          <div class="card">
+            <div class="muted">Видеоурок 2 · 02:15</div>
+            <h2>Подключение Календаря, Почты, Zoom и Fathom через Maton</h2>
+            <p class="muted">Как получить ключ Maton API и вставить его во вкладку «Секреты» для работы с расписанием и созвонами.</p>
+            <video controls preload="metadata" playsinline style="width:100%;border-radius:12px;margin-top:8px;background:#000" src="/guides/maton-setup.mp4"></video>
+          </div>
+          <div class="card">
+            <div class="muted">Что умеет обновлённый AI-сотрудник</div>
+            <h2>7 рабочих блоков</h2>
+            <p class="muted">1) <b>Голос и задачи без очереди</b> — досылайте уточнения прямо на ходу.<br>
+            2) <b>Пассивный секретарь Telegram Business</b> — поиск по людям, чатам и обещаниям.<br>
+            3) <b>Финансовый директор (CFO)</b> — доходы, расходы, чеки и выписки голосом и фото.<br>
+            4) <b>Zoom и Fathom ассистент</b> — создание встреч и разбор записей созвонов.<br>
+            5) <b>Авто-карта бизнеса</b> — живая структура проектов, людей и зон риска.<br>
+            6) <b>Документы Word/PDF</b> — чистые договоры и письма с вашим авторством.<br>
+            7) <b>ИИ-видеоредактор и студия визуалов</b> — вертикальные ролики с титрами и карточки по референсам.</p>
+          </div>
+        </div>
       </section>
     </section>
   </main>

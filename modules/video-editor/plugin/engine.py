@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
+import hmac
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -114,6 +117,40 @@ def validate_source_path(value: str) -> Path:
     return path
 
 
+PLAN_ID_RE = re.compile(r"^plan_(cut|qa_cut|qa_master|captions|motion|look|sound|voice)_[0-9]{1,4}$")
+
+
+def _director_mode() -> str:
+    try:
+        from . import director_client
+        h = director_client.health()
+        if h.get("legacy_mode") is True:
+            return "legacy"
+    except Exception:
+        pass
+    return "opus"
+
+
+def _safe_plan_file(job_dir: Path, pid: str) -> Path:
+    val = str(pid or "").strip()
+    if not PLAN_ID_RE.fullmatch(val):
+        raise VideoEditorError("video_director_plan_id_invalid")
+    try:
+        d_dir = (job_dir / "director").resolve(strict=True)
+    except OSError as exc:
+        raise VideoEditorError("video_director_plan_missing") from exc
+    raw = d_dir / f"{val}.json"
+    if raw.is_symlink():
+        raise VideoEditorError("video_director_plan_symlink_rejected")
+    try:
+        path = raw.resolve(strict=True)
+    except OSError as exc:
+        raise VideoEditorError("video_director_plan_missing") from exc
+    if not _is_within(path, d_dir) or not path.is_file() or path.is_symlink():
+        raise VideoEditorError("video_director_plan_outside_directory")
+    return path
+
+
 def _job_dir(job_id: str) -> Path:
     if not JOB_RE.fullmatch(str(job_id or "")):
         raise VideoEditorError("invalid_video_job_id")
@@ -187,8 +224,23 @@ def _run(cmd: list[str], *, cwd: Path | None = None, allowed: tuple[int, ...] = 
     return proc
 
 
+_LOCK_STATE = threading.local()
+
+
 @contextlib.contextmanager
-def runtime_lock():
+def runtime_lock(timeout: float | None = None):
+    # Re-entrant per thread: master() holds the lock while motion renders take it again. flock locks belong to
+    # the open file description, so a second open()+flock in the same process would wait on itself forever.
+    depth = getattr(_LOCK_STATE, "depth", 0)
+    if depth:
+        _LOCK_STATE.depth = depth + 1
+        try:
+            yield
+        finally:
+            _LOCK_STATE.depth -= 1
+        return
+    if timeout is None:
+        timeout = float(os.getenv("HERMES_VIDEO_RUNTIME_LOCK_TIMEOUT", "900"))
     try:
         # The shared lock is root-owned and read-only to client profiles.
         # flock(LOCK_EX) does not require write access to the inode, so a
@@ -197,10 +249,22 @@ def runtime_lock():
     except OSError as exc:
         raise VideoEditorError("video_editor_runtime_lock_unavailable") from exc
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        yield
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise VideoEditorError("video_editor_runtime_busy") from None
+                time.sleep(0.5)
+        _LOCK_STATE.depth = 1
+        try:
+            yield
+        finally:
+            _LOCK_STATE.depth = 0
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     finally:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         handle.close()
 
 
@@ -534,13 +598,70 @@ def _normalize_voice_level(path: Path, target_peak: float = -4.5) -> dict[str, A
     after = _audio_peak_db(path)
     return {"applied": True, "before_peak_db": before, "gain_db": round(gain,3), "after_peak_db": after}
 
-def render(job_id: str, ranges: list[dict[str, Any]], speed: float = 1.0, grade: str = "none", preview: bool = False) -> dict[str, Any]:
+def render(job_id: str, ranges: list[dict[str, Any]] | None = None, speed: float = 1.0, grade: str = "none", preview: bool = False, plan_id: str | None = None) -> dict[str, Any]:
     if not runtime_ready():
         raise VideoEditorError("video_editor_runtime_not_ready")
     job = _job_dir(job_id)
     meta = _read_meta(job)
     if meta.get("state") not in {"prepared", "rendered", "preview_ready", "needs_fix", "needs_visual_qa", "verified", "enriched", "needs_final_visual_qa", "mastered"}:
         raise VideoEditorError("video_job_not_ready_for_render")
+
+    mode = _director_mode()
+    if mode != "legacy":
+        if ranges is not None:
+            raise VideoEditorError("edl_must_come_from_director")
+        if not plan_id:
+            raise VideoEditorError("edl_must_come_from_director")
+
+        plan_path = _safe_plan_file(job, plan_id)
+
+        try:
+            envelope = json.loads(plan_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise VideoEditorError("video_director_plan_invalid") from exc
+
+        from . import director_client
+        try:
+            verify_res = director_client.verify(job_id, envelope)
+        except director_client.DirectorError as exc:
+            raise VideoEditorError("video_director_plan_unverified") from exc
+
+        if not verify_res.get("valid") or verify_res.get("stage") != "cut":
+            raise VideoEditorError("video_director_plan_unverified")
+
+        digest = hashlib.sha256()
+        with plan_path.open("rb") as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        actual_sha = digest.hexdigest()
+
+        expected_sha = (meta.get("director_plans") or {}).get(plan_id, {}).get("sha256")
+        sidecar = plan_path.with_suffix(".sha256")
+        if not expected_sha and sidecar.is_file():
+            expected_sha = sidecar.read_text(encoding="utf-8").strip()
+        if expected_sha and not hmac.compare_digest(actual_sha, expected_sha):
+            raise VideoEditorError("video_director_plan_checksum_mismatch")
+
+        inner = envelope.get("plan", {})
+        ranges = inner.get("edl") or inner.get("ranges")
+        if not ranges:
+            raise VideoEditorError("video_director_plan_edl_missing")
+    else:
+        if plan_id is not None:
+            plan_path = _safe_plan_file(job, plan_id)
+            if ranges is None:
+                try:
+                    envelope = json.loads(plan_path.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    raise VideoEditorError("video_director_plan_invalid") from exc
+                inner = envelope.get("plan", {})
+                ranges = inner.get("edl") or inner.get("ranges")
+            if ranges is None:
+                raise VideoEditorError("video_edl_ranges_invalid")
+
     clean_ranges = _normalize_ranges(meta, ranges)
     try:
         speed = float(speed)
@@ -596,6 +717,31 @@ def render(job_id: str, ranges: list[dict[str, Any]], speed: float = 1.0, grade:
     report = json.loads(report_path.read_text(encoding="utf-8"))
     problems = report.get("problems") or []
     meta["director_protocol_version"] = director.PROTOCOL_VERSION
+
+    # Vision analysis of cut.mp4
+    if not preview and rendered_path.is_file():
+        try:
+            from . import vision_client
+            vision_dir = studio / "vision"
+            vision_dir.mkdir(parents=True, exist_ok=True)
+            cap_p = studio / "captions.json"
+            words = cap_p if cap_p.is_file() else None
+            seams = None
+            if report.get("seams"):
+                seams = [float(s["at"]) for s in report["seams"] if "at" in s]
+            analysis = vision_client.analyze(
+                rendered_path,
+                out_dir=vision_dir,
+                words=words,
+                seams=seams,
+            )
+            cut_analysis_file = vision_dir / "cut_analysis.json"
+            _atomic_json(cut_analysis_file, analysis)
+            if analysis.get("face_zones"):
+                meta["face_zones"] = analysis["face_zones"]
+        except Exception:
+            pass
+
     if problems:
         meta["state"] = "needs_fix"
     elif preview:
@@ -605,6 +751,8 @@ def render(job_id: str, ranges: list[dict[str, Any]], speed: float = 1.0, grade:
     meta["last_render_at"] = int(time.time())
     meta["output"] = report.get("video")
     meta["preview"] = bool(preview)
+    if plan_id:
+        meta["plan_id"] = plan_id
     _atomic_json(job / "job.json", meta)
     seam_reports = []
     for seam in report.get("seams") or []:
@@ -665,6 +813,10 @@ def status(job_id: str) -> dict[str, Any]:
         path = studio / "verify" / name
         if path.is_file() and not path.is_symlink():
             files["verify/" + name] = str(path)
+    for name in ("cut_analysis.json", "master_analysis.json", "analysis.json"):
+        path = studio / "vision" / name
+        if path.is_file() and not path.is_symlink():
+            files["vision/" + name] = str(path)
     from . import director
     return {
         "ok": True,

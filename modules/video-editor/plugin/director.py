@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import subprocess
 import os
+import pwd
+import re
 import secrets
 import shutil
 import time
 from pathlib import Path
 from typing import Any
 
-from . import critic_client, engine, visual
+from . import critic_client, director_client, engine, schemas, visual
 
 PROTOCOL_VERSION = 1
 MAX_WINDOWS = 4
@@ -22,6 +26,116 @@ VALID_CATEGORIES = {
     "jump_cut", "gesture", "blink", "framing", "caption", "overlay",
     "composition", "proof", "thumbnail", "audio_visual_sync", "pacing", "hook", "other",
 }
+
+PLAN_ID_RE = re.compile(r"^plan_(cut|qa_cut|qa_master|captions|motion|look|sound|voice)_[0-9]{1,4}$")
+
+
+def _safe_plan_file(job: Path, plan_id: str) -> Path:
+    val = str(plan_id or "").strip()
+    if not PLAN_ID_RE.fullmatch(val):
+        raise engine.VideoEditorError("video_director_plan_id_invalid")
+    try:
+        d_dir = (job / "director").resolve(strict=True)
+    except OSError as exc:
+        raise engine.VideoEditorError("video_director_plan_missing") from exc
+    raw = d_dir / f"{val}.json"
+    if raw.is_symlink():
+        raise engine.VideoEditorError("video_director_plan_symlink_rejected")
+    try:
+        path = raw.resolve(strict=True)
+    except OSError as exc:
+        raise engine.VideoEditorError("video_director_plan_missing") from exc
+    if not _inside(path, d_dir) or not path.is_file() or path.is_symlink():
+        raise engine.VideoEditorError("video_director_plan_outside_directory")
+    return path
+
+
+
+def _asset(name: str) -> Path:
+    """Shared director asset: <plugin>/director_assets/ when installed, <module>/director/ in the dev tree."""
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "director_assets" / name, here.parent / "director" / name):
+        if candidate.is_file():
+            return candidate
+    return here / "director_assets" / name
+
+_ZONE_BANDS = {"top": (210, 620), "middle": (620, 1150), "captions": (1150, 1500), "bottom_safe": (1500, 1610)}
+
+
+def _text_zone_crops(artifact: Path, studio: Path, limit: int = 5) -> list[str]:
+    """Full-width, full-resolution crops of each text element at mid-show (storyboard tiles are too small to read)."""
+    shots: list[tuple[float, str, str]] = []
+    try:
+        items = json.loads((studio / "motion.json").read_text(encoding="utf-8")).get("items") or []
+    except (OSError, ValueError):
+        items = []
+    for it in items:
+        try:
+            mid = (float(it["startMs"]) + float(it["durationMs"]) / 2) / 1000.0
+        except (KeyError, TypeError, ValueError):
+            continue
+        zone = str((it.get("props") or {}).get("zone") or "top")
+        shots.append((mid, zone, str(it.get("template") or "motion")))
+    try:
+        dur = float(json.loads((studio / "timeline.json").read_text(encoding="utf-8")).get("predicted_duration") or 0)
+    except (OSError, ValueError):
+        dur = 0.0
+    if dur:
+        shots.append((dur * 0.35, "captions", "captions"))
+    out_dir = studio / "review_sheets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths: list[str] = []
+    for n, (t, zone, name) in enumerate(shots[:limit], 1):
+        y0, y1 = _ZONE_BANDS.get(zone, (210, 1610))
+        y0, y1 = max(0, y0 - 40), min(1920, y1 + 40)
+        dst = out_dir / f"text_crop_{n}_{name}_{t:.1f}s.jpg"
+        cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", str(artifact), "-frames:v", "1",
+               "-vf", f"scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
+                      f"crop=1080:{y1 - y0}:0:{y0}", "-q:v", "3", str(dst)]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, timeout=30)
+            paths.append(str(dst))
+        except Exception:
+            continue
+    return paths
+
+
+def _director_mode() -> str:
+    if os.getenv("VEKTOR_VIDEO_DIRECTOR_MODE", "").strip().lower() == "legacy":
+        return "legacy"
+    if not director_client._token():
+        return "legacy"
+    try:
+        h = director_client.health()
+        if h.get("legacy_mode") is True:
+            return "legacy"
+    except Exception:
+        pass
+    return "opus"
+
+
+def verified_plan(job: Path, meta: dict[str, Any], plan_id: str, expected_stage: str) -> dict[str, Any]:
+    """План стадии допускается только если он подписан брокером для этого job, совпадает по sha с job.json и по стадии."""
+    val = str(plan_id or "").strip()
+    if not PLAN_ID_RE.fullmatch(val) or not val.startswith(f"plan_{expected_stage}_"):
+        raise engine.VideoEditorError("video_director_plan_id_invalid")
+    plan_path = _safe_plan_file(job, val)
+    envelope = _safe_json(plan_path, job / "director")
+    if not envelope:
+        raise engine.VideoEditorError("video_director_plan_missing")
+    recorded = str(((meta.get("director_plans") or {}).get(val) or {}).get("sha256") or "")
+    if not recorded or _sha256(plan_path) != recorded:
+        raise engine.VideoEditorError("video_director_plan_unverified")
+    try:
+        res = director_client.verify(job.name, envelope)
+    except Exception as exc:
+        raise engine.VideoEditorError("video_director_plan_unverified") from exc
+    if not res.get("valid"):
+        raise engine.VideoEditorError("video_director_plan_unverified")
+    if envelope.get("stage") != expected_stage:
+        raise engine.VideoEditorError("video_director_plan_stage_mismatch")
+    return envelope.get("plan") or {}
+
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -537,39 +651,603 @@ def _clean_issues(raw_issues: list[dict[str, Any]] | None) -> list[dict[str, Any
     return issues
 
 
+def direct(job_id: str, stage: str, brief: str | None = None) -> dict[str, Any]:
+    stage = str(stage or "").strip().lower()
+    if stage not in {"cut", "qa_cut", "qa_master", "captions", "motion", "look", "sound", "voice"}:
+        raise engine.VideoEditorError("video_director_stage_invalid")
+
+    d_health = director_client.health()
+    if not d_health.get("ok"):
+        raise engine.VideoEditorError("режиссёр Opus недоступен, повторите позже")
+    if not d_health.get("enabled"):
+        raise engine.VideoEditorError("video_director_disabled")
+
+    job = engine._job_dir(job_id)
+    meta = engine._read_meta(job)
+    studio = job / "studio"
+
+    if stage == "cut":
+        if meta.get("state") not in {"prepared", "rendered", "preview_ready", "needs_fix", "needs_visual_qa", "verified", "enriched", "needs_final_visual_qa", "mastered"}:
+            raise engine.VideoEditorError("video_job_not_ready_for_direct")
+
+        takes_path = studio / "takes.md"
+        if not takes_path.is_file():
+            raise engine.VideoEditorError("video_takes_not_ready")
+        takes = takes_path.read_text(encoding="utf-8")
+
+        taste_path = studio / "taste.md"
+        taste = taste_path.read_text(encoding="utf-8") if taste_path.is_file() else ""
+
+        sources_meta = meta.get("sources") or {}
+        sources_dict = {
+            alias: {"duration": item.get("duration"), "filename": item.get("filename")}
+            for alias, item in sources_meta.items()
+        }
+        silences = [engine._silence_summary(studio, alias) for alias in sources_meta]
+
+        contact_images: list[str] = []
+        for alias, sinfo in sources_meta.items():
+            dur = float(sinfo.get("duration") or 0.0)
+            if dur <= 0.2:
+                continue
+            op_end = min(dur, 2.5)
+            try:
+                op_view = visual.timeline_view(job_id, alias, 0.0, op_end, frames=6, question="Opening visual check")
+                ip = (op_view.get("meta") or {}).get("image_path")
+                if ip and Path(ip).is_file():
+                    contact_images.append(str(ip))
+            except Exception:
+                pass
+            if len(contact_images) >= 8:
+                break
+            for pt in (dur * 0.33, dur * 0.66):
+                if len(contact_images) >= 8:
+                    break
+                ws = max(0.0, pt - 1.0)
+                we = min(dur, pt + 1.0)
+                if we - ws >= 0.5:
+                    try:
+                        view = visual.timeline_view(job_id, alias, ws, we, frames=6, question="Visual continuity sample")
+                        ip = (view.get("meta") or {}).get("image_path")
+                        if ip and Path(ip).is_file():
+                            contact_images.append(str(ip))
+                    except Exception:
+                        pass
+
+        context = {
+            "stage": "cut",
+            "job_id": job_id,
+            "sources": sources_dict,
+            "takes": takes[:30000],
+            "silences": silences,
+            "taste": taste[:4000],
+            "brief": str(brief or "")[:1000],
+        }
+
+        try:
+            res = director_client.direct("cut", job_id, context, contact_images[:8])
+        except director_client.DirectorError as exc:
+            raise engine.VideoEditorError(f"режиссёр Opus недоступен, повторите позже ({exc})") from exc
+
+        director_dir = job / "director"
+        director_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        director_dir.chmod(0o700)
+        n = len(list(director_dir.glob("plan_cut_*.json"))) + 1
+        plan_id = f"plan_cut_{n}"
+        plan_path = director_dir / f"{plan_id}.json"
+
+        envelope = res.get("envelope")
+        if not isinstance(envelope, dict):
+            envelope = {
+                "v": 1,
+                "profile": pwd.getpwuid(os.geteuid()).pw_name.lower(),
+                "job_id": job_id,
+                "stage": "cut",
+                "plan": res.get("plan", {}),
+                "receipt": res.get("receipt", {}),
+                "issued_at": int(time.time()),
+                "sig": "",
+            }
+        envelope["plan_id"] = plan_id
+        engine._atomic_json(plan_path, envelope)
+        plan_path.chmod(0o600)
+        plan_sha = _sha256(plan_path)
+        sidecar = director_dir / f"{plan_id}.sha256"
+        sidecar.write_text(plan_sha + "\n", encoding="utf-8")
+        sidecar.chmod(0o600)
+
+        meta.setdefault("director_plans", {})[plan_id] = {
+            "sha256": plan_sha,
+            "stage": "cut",
+            "created_at": int(time.time()),
+            "file": plan_path.name,
+        }
+        cut_plan_obj = res.get("plan", {})
+        if "face_zone" in cut_plan_obj:
+            meta["face_zone"] = cut_plan_obj["face_zone"]
+            meta["face_timeline"] = cut_plan_obj.get("face_timeline", [])
+            (studio / "face.json").write_text(json.dumps({
+                "face_zone": cut_plan_obj["face_zone"],
+                "face_timeline": cut_plan_obj.get("face_timeline", []),
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+        engine._atomic_json(job / "job.json", meta)
+
+        edl_count = len(res.get("plan", {}).get("edl", []))
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "stage": "cut",
+            "plan_id": plan_id,
+            "summary": f"Opus-режиссёр составил монтажный план ({edl_count} сегментов). Используйте video_editor_render(job_id={job_id!r}, plan_id={plan_id!r}).",
+            "plan": res.get("plan", {}),
+        }
+
+    elif stage in {"qa_cut", "qa_master"}:
+        target_stage = "cut" if stage == "qa_cut" else "master"
+        if target_stage == "cut" and meta.get("state") not in {"needs_visual_qa", "verified", "enriched", "mastered"}:
+            raise engine.VideoEditorError("video_director_cut_not_ready")
+        if target_stage == "master" and meta.get("state") not in {"needs_final_visual_qa", "mastered"}:
+            raise engine.VideoEditorError("video_director_master_not_ready")
+
+        artifact, target = _artifact(job, meta, target_stage)
+        fingerprint = _fingerprint(artifact)
+        pending = _safe_json(_pending_path(studio, target_stage), studio)
+        if not pending or pending.get("artifact_sha256") != fingerprint["sha256"]:
+            qa(job_id, target_stage)
+            pending = _safe_json(_pending_path(studio, target_stage), studio)
+
+        qa_images = [
+            str(w["image_path"])
+            for w in pending.get("windows", [])
+            if w.get("image_path") and Path(w["image_path"]).is_file()
+        ]
+
+        # Storyboard contact sheets using frames_review
+        storyboard_images: list[str] = []
+        try:
+            from . import frames_review
+            sheets_dir = studio / "review_sheets"
+            words = None
+            cap_p = studio / "captions.json"
+            if cap_p.is_file():
+                words = cap_p
+            sheets = frames_review.build_sheets(artifact, sheets_dir, words=words)
+            storyboard_images.extend(sheets)
+            if stage == "qa_cut":
+                tl_strip = studio / "timeline.json"
+                if tl_strip.is_file():
+                    try:
+                        tl_s = json.loads(tl_strip.read_text(encoding="utf-8"))
+                        cuts = [round(float(s["out_start"]), 3) for s in (tl_s.get("segments") or [])[1:]]
+                        strip_path = studio / "cuts_strip.jpg"
+                        strip = frames_review.build_cut_strips(artifact, strip_path, cuts)
+                        if strip and Path(strip).is_file():
+                            storyboard_images.append(strip)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        crop_images: list[str] = []
+        if stage == "qa_master":
+            crop_images = _text_zone_crops(artifact, studio)
+        if storyboard_images:
+            send_images = storyboard_images[: max(0, 16 - len(crop_images))] + crop_images
+        else:
+            send_images = (qa_images + crop_images)[:16]
+
+        taste_path = studio / "taste.md"
+        taste = taste_path.read_text(encoding="utf-8") if taste_path.is_file() else ""
+
+        context = {
+            "stage": stage,
+            "job_id": job_id,
+            "artifact_sha256": fingerprint["sha256"],
+            "qa_token": pending.get("qa_token"),
+            "attempt": pending.get("attempt", 1),
+            "taste": taste[:4000],
+            "brief": str(brief or "")[:1000],
+            "windows": [{k: v for k, v in w.items() if k != "image_path"} for w in pending.get("windows", [])],
+        }
+
+        if stage == "qa_master":
+            loud_file = studio / "loudness.json"
+            if loud_file.is_file():
+                try:
+                    context["audio_levels"] = json.loads(loud_file.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+            elif meta.get("audio_levels"):
+                context["audio_levels"] = meta.get("audio_levels")
+
+        if stage == "qa_cut":
+            face_file = studio / "face.json"
+            if face_file.is_file():
+                try:
+                    fdata = json.loads(face_file.read_text(encoding="utf-8"))
+                    context["face_zone"] = fdata.get("face_zone")
+                    context["face_timeline"] = fdata.get("face_timeline")
+                except Exception:
+                    pass
+            elif meta.get("face_zone"):
+                context["face_zone"] = meta.get("face_zone")
+                context["face_timeline"] = meta.get("face_timeline")
+
+        # Vision harness data & auto_findings
+        cut_vision_path = studio / "vision" / "cut_analysis.json"
+        master_vision_path = studio / "vision" / "master_analysis.json"
+        vision_file = master_vision_path if (stage == "qa_master" and master_vision_path.is_file()) else cut_vision_path
+
+        if vision_file.is_file():
+            try:
+                vdata = json.loads(vision_file.read_text(encoding="utf-8"))
+                if vdata.get("face_zones"):
+                    context["face_zones"] = vdata["face_zones"]
+                if vdata.get("face_track"):
+                    context["face_track"] = vdata["face_track"]
+                context["auto_findings"] = {
+                    "face_overlap": (vdata.get("overlays") or {}).get("max_face_overlap", 0.0),
+                    "black_segments": vdata.get("black_segments", []),
+                    "freeze_segments": vdata.get("freeze_segments", []),
+                    # master_analysis runs on the pre-loudnorm base; the final level comes from the master measurement
+                    "loudness": context.get("audio_levels") or vdata.get("loudness", {}),
+                }
+            except Exception:
+                pass
+
+        # Everything the reviewer sees (storyboard labels, windows) is OUTPUT time; EDL starts are SOURCE time.
+        # 22.10: passing EDL starts as "seams" made Opus report 18/22/26 s on a 9.97 s cut.
+        tl_p = studio / "timeline.json"
+        if tl_p.is_file():
+            try:
+                tl_data = json.loads(tl_p.read_text(encoding="utf-8"))
+                context["output_duration"] = round(float(tl_data.get("predicted_duration") or 0.0), 3)
+                context["seams"] = [round(float(s["out_start"]), 3) for s in (tl_data.get("segments") or [])[1:]]
+            except Exception:
+                pass
+        context["storyboard_note"] = (
+            "Dark-gray cells after the last frame of a sheet are empty grid cells, not video frames. "
+            "Text graphics are also attached as full-resolution crops (text_crop_*): read titles there, not on tiles. "
+            "auto_findings are machine measurements (YuNet face overlap, ffmpeg blackdetect, EBU R128) and override "
+            "visual impressions of the small tiles.")
+        context["timeline_rule"] = (
+            "All timestamps you report (checklist evidence, issues[].t) are OUTPUT-video seconds from 0 to "
+            "output_duration, exactly as printed on the storyboard frames. Never use source-recording times. "
+            "Seams (cuts) in output time are listed in `seams`.")
+
+        try:
+            res = director_client.direct(stage, job_id, context, send_images)
+        except director_client.DirectorError as exc:
+            raise engine.VideoEditorError(f"режиссёр Opus недоступен, повторите позже ({exc})") from exc
+
+        director_dir = job / "director"
+        director_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        director_dir.chmod(0o700)
+        n = len(list(director_dir.glob(f"plan_{stage}_*.json"))) + 1
+        plan_id = f"plan_{stage}_{n}"
+        plan_path = director_dir / f"{plan_id}.json"
+
+        envelope = res.get("envelope")
+        if not isinstance(envelope, dict):
+            envelope = {
+                "v": 1,
+                "profile": pwd.getpwuid(os.geteuid()).pw_name.lower(),
+                "job_id": job_id,
+                "stage": stage,
+                "artifact_sha256": fingerprint["sha256"],
+                "qa_token": pending.get("qa_token"),
+                "plan": res.get("plan", {}),
+                "receipt": res.get("receipt", {}),
+                "issued_at": int(time.time()),
+                "sig": "",
+            }
+        envelope["plan_id"] = plan_id
+        envelope["artifact_sha256"] = fingerprint["sha256"]
+        envelope["qa_token"] = pending.get("qa_token")
+        engine._atomic_json(plan_path, envelope)
+        plan_path.chmod(0o600)
+        plan_sha = _sha256(plan_path)
+        sidecar = director_dir / f"{plan_id}.sha256"
+        sidecar.write_text(plan_sha + "\n", encoding="utf-8")
+        sidecar.chmod(0o600)
+
+        meta.setdefault("director_plans", {})[plan_id] = {
+            "sha256": plan_sha,
+            "stage": stage,
+            "created_at": int(time.time()),
+            "file": plan_path.name,
+        }
+        engine._atomic_json(job / "job.json", meta)
+
+        plan_out = res.get("plan", {})
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "stage": stage,
+            "plan_id": plan_id,
+            "verdict": plan_out.get("verdict"),
+            "summary": plan_out.get("summary"),
+            "issues": plan_out.get("issues", []),
+            "next": f"Используйте video_editor_director_approve(job_id={job_id!r}, stage={target_stage!r}, qa_token={pending.get('qa_token')!r}, plan_id={plan_id!r}).",
+        }
+
+    else:
+        # stage in {"captions", "motion", "look", "sound", "voice"}: Opus оформляет проверенный cut.
+        if meta.get("state") not in {"verified", "enriched", "needs_final_visual_qa", "mastered"}:
+            raise engine.VideoEditorError("video_cut_must_be_verified_first")
+        require_cut_approval(job, meta, studio)
+
+        duration = 0.0
+        tl_path = studio / "timeline.json"
+        if tl_path.is_file():
+            try:
+                duration = float(json.loads(tl_path.read_text(encoding="utf-8")).get("predicted_duration") or 0.0)
+            except Exception:
+                pass
+        if duration <= 0.5:
+            raise engine.VideoEditorError("video_timeline_missing")
+
+        contact_images: list[str] = []
+        num_samples = min(8, max(4, int(duration // 5) or 4))
+        for i in range(num_samples):
+            center = (i + 0.5) * (duration / num_samples)
+            ws = max(0.0, center - 0.5)
+            we = min(duration, center + 0.5)
+            if we - ws >= 0.2:
+                try:
+                    view = visual.timeline_view(job_id, "cut", ws, we, frames=6, question=f"{stage} visual reference {i+1}")
+                    ip = (view.get("meta") or {}).get("image_path")
+                    if ip and Path(ip).is_file():
+                        contact_images.append(str(ip))
+                except Exception:
+                    pass
+        if len(contact_images) < 4:
+            raise engine.VideoEditorError("video_director_contact_sheets_missing")
+
+        # Транскрипт выходного таймлайна (captions.json) — обязательный контекст для всех стадий оформления.
+        captions_path = studio / "captions.json"
+        if stage == "captions" and not captions_path.is_file():
+            from . import enrichment
+            enrichment.captions(job_id)
+        if not captions_path.is_file():
+            raise engine.VideoEditorError("video_captions_missing")
+        try:
+            chunks = json.loads(captions_path.read_text(encoding="utf-8")).get("chunks") or []
+        except (OSError, json.JSONDecodeError) as exc:
+            raise engine.VideoEditorError("video_captions_missing") from exc
+        if not chunks:
+            raise engine.VideoEditorError("video_captions_missing")
+
+        templates: list[dict[str, Any]] = []
+        voices: list[dict[str, Any]] = []
+        sfx_catalog: list[str] = []
+        if stage == "motion":
+            schemas_path = _asset("motion_schemas.json")
+            if not schemas_path.is_file():
+                schemas_path = Path(__file__).resolve().parent.parent / "motion" / "schemas.json"
+            try:
+                schemas_obj = json.loads(schemas_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise engine.VideoEditorError("video_motion_schemas_missing") from exc
+            templates = [
+                {"name": k, "required": v.get("required", []), "description": v.get("description", ""), "props": v.get("properties", {})}
+                for k, v in schemas_obj.items() if isinstance(v, dict)
+            ]
+            if not templates:
+                raise engine.VideoEditorError("video_motion_schemas_missing")
+        elif stage == "voice":
+            v_path = _asset("voices.json")
+            if v_path.is_file():
+                try:
+                    v_data = json.loads(v_path.read_text(encoding="utf-8"))
+                    voices = v_data if isinstance(v_data, list) else v_data.get("voices", [])
+                except Exception:
+                    pass
+        elif stage == "sound":
+            sfx_catalog = sorted(schemas.VALID_SFX_CATEGORIES)
+
+        taste_path = studio / "taste.md"
+        taste = taste_path.read_text(encoding="utf-8") if taste_path.is_file() else ""
+
+        context = {
+            "stage": stage,
+            "job_id": job_id,
+            "duration": round(duration, 3),
+            "taste": taste[:4000],
+            "brief": str(brief or "")[:1000],
+            "chunks": chunks,
+            "templates": templates,
+            "voices": voices,
+            "sfx_catalog": sfx_catalog,
+        }
+
+        if stage == "motion":
+            cut_vision_path = studio / "vision" / "cut_analysis.json"
+            if cut_vision_path.is_file():
+                try:
+                    cdata = json.loads(cut_vision_path.read_text(encoding="utf-8"))
+                    if cdata.get("face_zones"):
+                        context["face_zones"] = cdata["face_zones"]
+                    if cdata.get("face_track"):
+                        context["face_track"] = cdata["face_track"]
+                except Exception:
+                    pass
+            face_file = studio / "face.json"
+            if face_file.is_file():
+                try:
+                    fdata = json.loads(face_file.read_text(encoding="utf-8"))
+                    context["face_zone"] = fdata.get("face_zone")
+                    context["face_timeline"] = fdata.get("face_timeline")
+                except Exception:
+                    pass
+            elif meta.get("face_zone"):
+                context["face_zone"] = meta.get("face_zone")
+                context["face_timeline"] = meta.get("face_timeline")
+
+        try:
+            res = director_client.direct(stage, job_id, context, contact_images[:8])
+        except director_client.DirectorError as exc:
+            raise engine.VideoEditorError(f"режиссёр Opus недоступен, повторите позже ({exc})") from exc
+
+        envelope = res.get("envelope")
+        if not isinstance(envelope, dict) or not envelope.get("sig"):
+            raise engine.VideoEditorError("video_director_envelope_missing")
+
+        director_dir = job / "director"
+        director_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        director_dir.chmod(0o700)
+        used = [
+            int(p.stem.rsplit("_", 1)[-1])
+            for p in director_dir.glob(f"plan_{stage}_*.json")
+            if p.stem.rsplit("_", 1)[-1].isdigit()
+        ]
+        plan_id = f"plan_{stage}_{max(used, default=0) + 1}"
+        plan_path = director_dir / f"{plan_id}.json"
+
+        envelope["plan_id"] = plan_id
+        engine._atomic_json(plan_path, envelope)
+        plan_path.chmod(0o600)
+        plan_sha = _sha256(plan_path)
+        sidecar = director_dir / f"{plan_id}.sha256"
+        sidecar.write_text(plan_sha + "\n", encoding="utf-8")
+        sidecar.chmod(0o600)
+
+        meta.setdefault("director_plans", {})[plan_id] = {
+            "sha256": plan_sha,
+            "stage": stage,
+            "created_at": int(time.time()),
+            "file": plan_path.name,
+        }
+        engine._atomic_json(job / "job.json", meta)
+
+        stage_tools = {
+            "captions": "video_editor_caption_approve",
+            "motion": "video_editor_cards",
+            "look": "video_editor_look",
+            "sound": "video_editor_sound",
+            "voice": "video_editor_voice",
+        }
+        tool_name = stage_tools.get(stage, "video_editor")
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "stage": stage,
+            "plan_id": plan_id,
+            "summary": f"Opus-режиссёр составил план для стадии {stage}. Примените его через {tool_name}(job_id={job_id!r}, plan_id={plan_id!r}).",
+            "plan": res.get("plan", {}),
+        }
+
+
 def approve(
     job_id: str,
     stage: str,
     qa_token: str,
-    verdict: str,
-    summary: str,
+    verdict: str | None = None,
+    summary: str | None = None,
     issues: list[dict[str, Any]] | None = None,
     cloud_critic_acknowledged: bool = False,
+    plan_id: str | None = None,
 ) -> dict[str, Any]:
     stage = str(stage or "").strip().lower()
-    verdict = str(verdict or "").strip().lower()
-    if stage not in VALID_STAGES or verdict not in VALID_VERDICTS:
+    if stage not in VALID_STAGES:
         raise engine.VideoEditorError("video_director_approval_invalid")
+
     token = str(qa_token or "").strip()
     if not 16 <= len(token) <= 256 or any(ch.isspace() for ch in token):
         raise engine.VideoEditorError("video_director_token_invalid")
-    summary = " ".join(str(summary or "").split()).strip()
-    if not 8 <= len(summary) <= 1200:
-        raise engine.VideoEditorError("video_director_summary_invalid")
-    clean_issues = _clean_issues(issues)
-    if verdict == "pass" and any(item["severity"] in {"medium", "high"} for item in clean_issues):
-        raise engine.VideoEditorError("video_director_pass_has_blocking_issues")
 
     job = engine._job_dir(job_id)
     meta = engine._read_meta(job)
     studio = job / "studio"
     artifact, _ = _artifact(job, meta, stage)
     fingerprint = _fingerprint(artifact)
+
+    mode = _director_mode()
+    if mode != "legacy":
+        if not plan_id:
+            raise engine.VideoEditorError("video_director_plan_id_required")
+
+        plan_path = _safe_plan_file(job, plan_id)
+
+        try:
+            envelope = json.loads(plan_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise engine.VideoEditorError("video_director_plan_invalid") from exc
+
+        try:
+            verify_res = director_client.verify(job_id, envelope)
+        except director_client.DirectorError as exc:
+            raise engine.VideoEditorError("video_director_plan_unverified") from exc
+
+        expected_stage = f"qa_{stage}"
+        if not verify_res.get("valid") or (verify_res.get("stage") != expected_stage and verify_res.get("stage") != stage):
+            raise engine.VideoEditorError("video_director_plan_unverified")
+
+        actual_sha = _sha256(plan_path)
+        expected_sha = (meta.get("director_plans") or {}).get(plan_id, {}).get("sha256")
+        sidecar = plan_path.with_suffix(".sha256")
+        if not expected_sha and sidecar.is_file():
+            expected_sha = sidecar.read_text(encoding="utf-8").strip()
+        if expected_sha and not hmac.compare_digest(actual_sha, expected_sha):
+            raise engine.VideoEditorError("video_director_plan_checksum_mismatch")
+
+        artifact_in_plan = (envelope.get("plan") or {}).get("artifact_sha256") or envelope.get("artifact_sha256")
+        if artifact_in_plan and artifact_in_plan != fingerprint["sha256"]:
+            raise engine.VideoEditorError("video_director_artifact_changed_since_review")
+
+        inner_plan = envelope.get("plan") or {}
+        verdict = str(inner_plan.get("verdict") or "").strip().lower()
+        summary = str(inner_plan.get("summary") or "").strip()
+        raw_issues = inner_plan.get("issues") or []
+        mapped_issues: list[dict[str, Any]] = []
+        for it in raw_issues:
+            if isinstance(it, dict):
+                sev = str(it.get("severity") or "medium").lower()
+                if sev == "mid":
+                    sev = "medium"
+                cat = str(it.get("category") or "other").lower()
+                if cat not in VALID_CATEGORIES:
+                    cat = "other"
+                det = str(it.get("problem") or it.get("detail") or "").strip()
+                act = str(it.get("fix") or it.get("action") or "").strip()
+                t_val = it.get("t") if it.get("t") is not None else it.get("at")
+                clean_it: dict[str, Any] = {"category": cat, "severity": sev, "detail": det}
+                if act:
+                    clean_it["action"] = act
+                if t_val is not None:
+                    clean_it["at"] = round(float(t_val), 3)
+                mapped_issues.append(clean_it)
+        issues = mapped_issues
+    else:
+        if plan_id:
+            plan_path = _safe_plan_file(job, plan_id)
+            try:
+                envelope = json.loads(plan_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise engine.VideoEditorError("video_director_plan_invalid") from exc
+            inner_plan = envelope.get("plan") or {}
+            verdict = str(inner_plan.get("verdict") or verdict or "").strip().lower()
+            summary = str(inner_plan.get("summary") or summary or "").strip()
+            if inner_plan.get("issues"):
+                issues = inner_plan.get("issues")
+        verdict = str(verdict or "").strip().lower()
+        summary = " ".join(str(summary or "").split()).strip()
+
+    if verdict not in VALID_VERDICTS:
+        raise engine.VideoEditorError("video_director_approval_invalid")
+    if not 8 <= len(summary) <= 1200:
+        raise engine.VideoEditorError("video_director_summary_invalid")
+
+    clean_issues = _clean_issues(issues)
+    if verdict == "pass" and any(item["severity"] in {"medium", "high"} for item in clean_issues):
+        raise engine.VideoEditorError("video_director_pass_has_blocking_issues")
+
     pending = _safe_json(_pending_path(studio, stage), studio)
     if not pending or not secrets.compare_digest(str(pending.get("qa_token") or ""), token):
         raise engine.VideoEditorError("video_director_pending_token_mismatch")
     if pending.get("artifact_sha256") != fingerprint["sha256"] or int(pending.get("artifact_bytes") or -1) != fingerprint["bytes"]:
         raise engine.VideoEditorError("video_director_artifact_changed_since_review")
+
     cloud_critic = pending.get("cloud_critic") if isinstance(pending.get("cloud_critic"), dict) else {}
     if cloud_critic.get("status") == "ok":
         if not bool(cloud_critic_acknowledged):
@@ -579,6 +1257,7 @@ def approve(
         cloud_blocking = [item for item in cloud_issues if str(item.get("severity") or "").lower() in {"medium", "high"}]
         if verdict == "pass" and (str(cloud_report.get("verdict") or "").lower() == "fix" or cloud_blocking):
             raise engine.VideoEditorError("video_director_cloud_critic_blocking_issues")
+
     attempt = int(pending.get("attempt") or 1)
     receipt = {
         "schema_version": 1,
@@ -595,9 +1274,12 @@ def approve(
         "cloud_critic": cloud_critic,
         "cloud_critic_acknowledged": bool(cloud_critic_acknowledged),
         "qa_token_sha256": hashlib.sha256(token.encode("utf-8")).hexdigest(),
-        "reviewed_by": "hermes",
+        "reviewed_by": "opus" if mode != "legacy" else "hermes",
         "reviewed_at": int(time.time()),
     }
+    if plan_id:
+        receipt["plan_id"] = plan_id
+
     engine._atomic_json(_receipt_path(studio, stage), receipt)
     _unlink(_pending_path(studio, stage))
 

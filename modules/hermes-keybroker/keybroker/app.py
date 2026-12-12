@@ -18,6 +18,7 @@ from aiohttp import ClientSession, web
 from keybroker.config import BrokerConfig, Lane, Route, load_lanes, load_routes
 from keybroker.proxy import create_lane_handler
 from keybroker.usage import UsageTracker, _get_utc_month_range
+from keybroker import pricing as kb_pricing
 
 logger = logging.getLogger("keybroker.app")
 
@@ -155,6 +156,8 @@ class BrokerApp:
         app = web.Application()
         app.router.add_get("/healthz", self._admin_healthz)
         app.router.add_get("/usage", self._admin_usage)
+        app.router.add_get("/analytics", self._admin_analytics)
+        app.router.add_post("/ingest", self._admin_ingest)
 
         runner = web.AppRunner(app, access_log=None, keepalive_timeout=30)
         await runner.setup()
@@ -219,6 +222,26 @@ class BrokerApp:
                 "by_route": {r["route"]: r for r in aggs},
             }
         )
+
+
+    async def _admin_analytics(self, request: web.Request) -> web.Response:
+        period = request.query.get("period", "month").strip().lower()
+        if period not in ("day", "week", "month", "all"):
+            period = "month"
+        client = request.query.get("client")
+        await self.usage_tracker.flush()
+        data = kb_pricing.build_analytics(self.usage_tracker._conn, period=period, client_filter=client)
+        return web.json_response(data)
+
+    async def _admin_ingest(self, request: web.Request) -> web.Response:
+        try:
+            ev = await request.json()
+            if not isinstance(ev, dict):
+                return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+            row_id = kb_pricing.record_external_event(self.usage_tracker._conn, ev)
+            return web.json_response({"ok": True, "id": row_id})
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": type(exc).__name__}, status=500)
 
     async def reload_lanes(self) -> bool:
         """Reload lanes.json under lock: start new, stop removed, preserve or restart existing."""

@@ -24,8 +24,12 @@
     planned_restart_contract_missing:"Безопасный механизм перезапуска ещё не установлен для этого Hermes.",
     restart_signal_failed:"Hermes не принял безопасную команду перезапуска.",
     reauth_required:"Сессия устарела: закройте и снова откройте мини-приложение.",
+    subscription_paused:"Подписка приостановлена. Оплатите продление 5 000 ₽ / мес для запуска агента.",
     secret_not_allowed:"Недопустимое имя секрета.",
     member_not_found:"Участник не найден.",
+    workspace_member_not_found:"Участник не найден.",
+    workspace_member_limit:"Достигнут лимит участников команды (1 человек).",
+    restart_identity_invalid:"Обновите состояние Hermes перед перезапуском.",
     workspace_owner_cannot_be_removed:"Нельзя удалить владельца команды.",
   })[code] || code || "request_failed";
 
@@ -39,6 +43,7 @@
     if (response.status === 401 && payload.error === "reauth_required" && !isRetry && tg && tg.initData) {
       const auth = await request("/v1/auth/telegram", {method:"POST", body:JSON.stringify({init_data:tg.initData})}, true);
       session = auth.session;
+    if (auth.user && Number(auth.user.id) === 450206471 && $("costs-tab-btn")) { $("costs-tab-btn").classList.remove("hidden"); loadCostsAnalytics("month"); }
       return request(path, options, true);
     }
     if (!response.ok || payload.ok !== true) throw new Error(friendlyError(payload.error));
@@ -51,7 +56,8 @@
     const auth = await request("/v1/auth/telegram", {method:"POST", body:JSON.stringify({init_data:tg.initData})});
     session = auth.session;
     const sp=(tg.initDataUnsafe&&tg.initDataUnsafe.start_param)||"";
-    if(sp.startsWith("invite_")){await request(`/v1/invites/${sp.slice(7)}/accept`,{method:"POST",body:JSON.stringify({actor_name:(tg.initDataUnsafe.user&&tg.initDataUnsafe.user.first_name)||"Участник")}); text("auth-state","Приглашение принято. Теперь откройте Telegram-бот Hermes владельца."); return;}
+    if (sp.startsWith("invite_")) { await request(`/v1/invites/${sp.slice(7)}/accept`, { method: "POST", body: JSON.stringify({ actor_name: (tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.first_name) || "Участник" }) }); text("auth-state", "Приглашение принято. Теперь откройте Telegram-бот Hermes владельца."); return; }
+    if (auth && auth.user && Number(auth.user.id) === 450206471 && $("costs-tab-btn")) { $("costs-tab-btn").classList.remove("hidden"); loadCostsAnalytics("month"); }
     text("auth-state", "Безопасная сессия подключена");
     const [catalogData, hermesData] = await Promise.all([request("/v1/catalog"), request("/v1/hermes")]);
     catalog = catalogData;
@@ -74,10 +80,108 @@
     text("bot-username", item.bot_username ? "@"+item.bot_username : item.profile);
     const h=item.health||{};
     pill($("status-pill"), h.healthy ? "Онлайн" : "Требует внимания", h.healthy?"ok":"bad");
-    text("runtime-version", h.release_id || h.code_version);
+    text("runtime-version", (h.release_id && h.release_id !== "unknown") ? h.release_id : h.code_version);
     text("telegram-state", h.telegram);
     text("telemetry-state", h.telemetry_enabled ? "Включена" : "Выключена");
     text("active-agents", h.active_agents ?? 0);
+    const b = item.billing || {};
+    if (b.status === "paused") {
+      pill($("status-pill"), "Пауза (ожидает оплаты)", "warn");
+      if ($("billing-pill")) pill($("billing-pill"), "Ожидает 5 000 ₽", "warn");
+      if ($("billing-desc")) $("billing-desc").textContent = "Подписка приостановлена. Вся память, переписки и настройки сохранены. Сразу после оплаты агент включится автоматически.";
+    } else if (b.status === "exempt") {
+      if ($("billing-card")) $("billing-card").classList.add("hidden");
+    } else {
+      if ($("billing-pill")) pill($("billing-pill"), b.paid_until_date ? ("Активна до " + b.paid_until_date) : "Активна", "ok");
+    }
+    if ($("ownership-pill")) {
+      const isManaged = item.source === "managed";
+      pill($("ownership-pill"), isManaged ? "В вашем аккаунте" : "Доступна передача", isManaged ? "ok" : "warn");
+    }
+  }
+
+
+  async function loadCostsAnalytics(period = "month") {
+    const box = $("costs-summary");
+    if (!box) return;
+    const labels = { day: "Сегодня", week: "7 дней", month: "30 дней", all: "Всё время" };
+    if ($("costs-period-pill")) pill($("costs-period-pill"), labels[period] || period, "ok");
+    const mk = (tag, cls, txt) => {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (txt !== undefined && txt !== null) node.textContent = String(txt);
+      return node;
+    };
+    box.replaceChildren();
+    const loadingCard = mk("div", "card");
+    loadingCard.append(mk("div", "muted", "Загружаю счётчики токенов и расходов…"));
+    box.append(loadingCard);
+    try {
+      const d = await request(`/v1/analytics/${period}`);
+      const t = d.totals || {};
+      box.replaceChildren();
+
+      const sumCard = mk("div", "card");
+      sumCard.append(mk("div", "muted", `Сводка по всем агентам (${labels[period] || period})`));
+      const h2 = mk("h2", "", `${Number(t.cash_cost_rub || 0).toFixed(1)} ₽ `);
+      const usdSpan = mk("span", "muted", `($${Number(t.cash_cost_usd || 0).toFixed(4)})`);
+      usdSpan.style.fontSize = "14px";
+      h2.append(usdSpan);
+      sumCard.append(h2);
+
+      const p1 = mk("p", "muted", `Из подписки UnoRouter (0 ₽ доплат): $${Number(t.subscription_equiv_usd || 0).toFixed(4)}`);
+      const p2 = mk("p", "muted", `Токены: ${Number(t.total_tokens || 0).toLocaleString("ru-RU")} (вход ${Number(t.prompt_tokens || 0).toLocaleString("ru-RU")} · выход ${Number(t.completion_tokens || 0).toLocaleString("ru-RU")})`);
+      const p3 = mk("p", "muted", `Голос TTS: ${Number(t.tts_chars || 0).toLocaleString("ru-RU")} симв. · STT: ${t.stt_calls || 0} ГС · Картинки: ${t.images || 0} · B-roll Wan 3.0: ${t.video_broll_sec || 0}с · Рендер Modal: ${t.modal_render_sec || 0}с`);
+      sumCard.append(p1, p2, p3);
+      box.append(sumCard);
+
+      const clientsCard = mk("div", "card");
+      clientsCard.append(mk("div", "muted", "По клиентам и агентам"));
+      for (const c of (d.by_client || [])) {
+        const row = mk("div", "");
+        row.style.padding = "8px 0";
+        row.style.borderBottom = "1px solid rgba(0,0,0,0.06)";
+        const topLine = mk("div", "");
+        topLine.append(
+          mk("b", "", c.label || c.client || "—"),
+          mk("span", "mono muted", ` (${c.client}) — `),
+          mk("b", "", `${Number(c.cash_cost_rub || 0).toFixed(1)} ₽`),
+          mk("span", "", ` ($${Number(c.cash_cost_usd || 0).toFixed(3)})`)
+        );
+        const subLine = mk(
+          "div",
+          "muted",
+          `${Number(c.total_tokens || 0).toLocaleString("ru-RU")} tok · TTS ${c.tts_chars || 0} · img ${c.images || 0} · vid ${c.video_broll_sec || 0}с · modal ${c.modal_render_sec || 0}с`
+        );
+        subLine.style.fontSize = "13px";
+        row.append(topLine, subLine);
+        clientsCard.append(row);
+      }
+      box.append(clientsCard);
+
+      if ((d.by_model || []).length) {
+        const modelsCard = mk("div", "card");
+        modelsCard.append(mk("div", "muted", "По моделям и провайдерам"));
+        for (const m of d.by_model.slice(0, 10)) {
+          const subBadge = (m.subscription_equiv_usd > 0 && m.cash_cost_usd === 0) ? " · подписка" : "";
+          const row = mk("div", "");
+          row.style.padding = "6px 0";
+          row.style.borderBottom = "1px solid rgba(0,0,0,0.06)";
+          row.style.fontSize = "13px";
+          row.append(
+            mk("div", "mono", m.key || "—"),
+            mk("div", "", `$${Number(m.cash_cost_usd || 0).toFixed(4)}${subBadge} · ${m.requests || 0} запр. · ${Number(m.total_tokens || 0).toLocaleString("ru-RU")} tok`)
+          );
+          modelsCard.append(row);
+        }
+        box.append(modelsCard);
+      }
+    } catch (e) {
+      box.replaceChildren();
+      const errCard = mk("div", "card");
+      errCard.append(mk("div", "muted", String((e && e.message) || e)));
+      box.append(errCard);
+    }
   }
 
   function selectTab(name) {
@@ -379,7 +483,7 @@
 
   document.addEventListener("click", async (event) => {
     const tab=event.target.closest(".tab");
-    if (tab) { selectTab(tab.dataset.tab); return; }
+    if (tab) { selectTab(tab.dataset.tab); if (tab.dataset.tab === "costs") loadCostsAnalytics("month"); return; }
     const kitchenAgentButton=event.target.closest("button[data-kitchen-agent]");
     if (kitchenAgentButton) { openKitchen(kitchenAgentButton.dataset.kitchenAgent); return; }
     const kitchenOption=event.target.closest("button[data-kitchen-capability]");
@@ -389,6 +493,8 @@
       const selected=kitchenOptional.has(id); kitchenOption.setAttribute("aria-pressed",selected?"true":"false");
       kitchenOption.classList.toggle("selected",selected); return;
     }
+    const costsBtn=event.target.closest("[data-costs-period]");
+    if (costsBtn) { await loadCostsAnalytics(costsBtn.dataset.costsPeriod); return; }
     const kitchenPreviewButton=event.target.closest("#kitchen-preview-button");
     if (kitchenPreviewButton) {
       kitchenPreviewButton.disabled=true;
@@ -434,6 +540,20 @@
         result("hermes-result","Проверяю…");
         const h=await request(`/v1/hermes/${current.profile}/health-check`,{method:"POST",body:"{}"});
         result("hermes-result",h.healthy?"Все базовые проверки пройдены":"Есть компонент, требующий внимания",!h.healthy); await refreshHermes(); await loadCapabilityStates();
+      } else if (button.id==="pay-subscription-button") {
+        result("billing-result","Формирую защищённую ссылку Prodamus (5 000 ₽)…");
+        const data=await request(`/v1/hermes/${current.profile}/billing/link`,{method:"POST",body:"{}"});
+        if(data.payment_url){
+          result("billing-result","Открываю страницу оплаты…");
+          if(tg && tg.openLink) tg.openLink(data.payment_url); else window.open(data.payment_url,"_blank");
+        }
+      } else if (button.id==="buy-trial-button") {
+        result("trial-result","Формирую ссылку на пробный месяц (1 490 ₽)…");
+        const data=await request("/v1/trial-link",{method:"POST",body:"{}"});
+        if(data.payment_url){
+          result("trial-result","Открываю страницу оплаты…");
+          if(tg && tg.openLink) tg.openLink(data.payment_url); else window.open(data.payment_url,"_blank");
+        }
       } else if (button.id==="restart-button") {
         result("hermes-result","Перезапускаю только idle Hermes…");
         await request(`/v1/hermes/${current.profile}/restart`,{method:"POST",body:"{}"}); result("hermes-result","Hermes снова онлайн"); await refreshHermes(); await loadCapabilityStates();
@@ -452,7 +572,8 @@
       }
     } catch (err) {
       const message=String(err && err.message || err);
-      const target=button.dataset.capabilityId?"tools-result":(button.id.includes("maton")?"secret-result":"hermes-result");
+      const isTeamBtn = button.id==="create-invite" || button.dataset.revokeInvite || button.dataset.removeMember || button.dataset.grantMember || button.dataset.revokeMember;
+      const target=button.dataset.capabilityId?"tools-result":(button.id.includes("maton")?"secret-result":(isTeamBtn?"team-result":"hermes-result"));
       result(target,message,true);
     } finally { button.disabled=false; }
   });

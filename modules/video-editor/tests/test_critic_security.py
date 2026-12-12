@@ -65,8 +65,8 @@ def test_model_fallback_moves_to_next_3_8_tier_on_524(tmp_path, monkeypatch):
 
     monkeypatch.setattr(broker.urllib.request, "urlopen", fake_urlopen)
     report, model = broker._post_lingsuan(proxy, "master")
-    assert calls[:2] == ["gemini-3.8-flash-medium", "gemini-3.8-flash-low"]
-    assert model == "gemini-3.8-flash-low"
+    assert calls[:2] == ["qwen3.8-omni-flash", "gemini-4-neon"]
+    assert model == "gemini-4-neon"
     assert report["verdict"] == "pass"
 def test_video_path_is_scoped_to_authenticated_profile_jobs(tmp_path, monkeypatch):
     broker = load_broker()

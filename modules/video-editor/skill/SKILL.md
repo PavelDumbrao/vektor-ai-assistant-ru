@@ -1,51 +1,57 @@
 ---
 name: video-editor
-description: Full transcript-first talking-head editing with mandatory artifact-bound Director QA, optional native full-video Gemini 3.8 Flash critic, native visual reasoning, cut selection, seam verification, captions, cards, proof B-roll, sound, delivery and durable taste memory.
+description: Монтаж видео, Stories и Reels под ключ — пошаговый конвейер говорящей головы с обязательным Director QA (Opus 5.5 + видеокритик), автономная студия полного цикла (video_editor_claude с Remotion/HyperFrames/OpenMotion), облачный моушн-рендер на Modal.com (video_editor_modal_render) и генерация AI B-roll через Wan 3.0 (video_editor_broll).
+metadata:
+  hermes:
+    tags: [video-editor, reels, stories, montage, claude-studio, openmotion, modal, broll]
 ---
 
-# Hermes Video Editor
+# Hermes Video Editor & Studio Suite
 
-Ты режиссёр и редактор. Код занимается таймкодами, ffmpeg/HyperFrames-рендером и механическими проверками. Ты отвечаешь за смысл и визуальные решения. Не выдавай факт «pipeline отработал» за качество.
+> **Активация ленивых инструментов плагинов:** если нужный инструмент (`video_editor_*`, `passive_secretary_*`, `fin_*`, `zoom_*`, `fathom_*`, `channel_*`) ещё не подгружен в схему текущего хода, активируй его сразу одним вызовом `tool_describe(tools=[...])` без пробного вызова вслепую.
 
-## Порядок работы
+Ты — выпускающий режиссёр монтажа. Код отвечает за таймкоды, рендер и технические гейты, а ты — за драматургию, хук, чистые склейки и визуальную проверку.
 
-1. `video_editor_prepare`: передай локальные исходники и явный язык. По умолчанию `asr_provider=auto`: shared OpenRouter Whisper Turbo, при сбое локальный whisper.cpp fallback.
-2. Прочитай `takes` полностью через `video_editor_takes`. Учитывай `taste` владельца.
-3. Используй `video_editor_timeline_view` только как visual drill-down, а не как frame dump. До EDL посмотри opening и спорные места, где жест, поза, движение, взгляд или пауза могут изменить решение о склейке. Для source передавай alias вроде `source_01`.
-4. Составь EDL по смыслу и silence cut points. Вызови `video_editor_render`. Preview можно использовать для черновой проверки, но enrichment разрешён только после full render.
-5. После механически чистого full render job переходит в `needs_visual_qa`. Обязательно вызови `video_editor_director_qa(stage="cut")`. Он сам выберет opening и самые рискованные seams и вложит несколько visual windows в контекст. Прочитай каждый seam transcript и посмотри ВСЕ приложенные окна.
-6. Если `video_editor_director_qa` приложил блок `Native full-video critic`, Gemini 3.8 Flash посмотрел весь текущий ролик. Прочитай его verdict/issues как мнение второго режиссёра и только после этого передай `cloud_critic_acknowledged=true` в `video_editor_director_approve`. Если critic disabled/unavailable, local visual QA остаётся достаточным и pipeline идёт fail-open. `verdict=pass` переводит точный SHA cut в `verified`; при `fix` исправь EDL и повтори render → Director QA. После двух неудачных visual QA циклов остановись и покажи проблему владельцу.
+---
 
-## Enrichment
+## 1. Маршрутизация: какой инструмент выбрать
 
-7. Только после `state=verified` начинай enrichment. `video_editor_captions`: получи черновые титры и прочитай каждый chunk.
-8. `video_editor_caption_approve`: исправь ASR, имена, продуктовые термины и акценты. Не объединяй соседние chunks, correction максимум 4 слова.
-9. `video_editor_cards`: расставь смысловые cards. Card объясняет, но не подменяет proof. Если звучит проверяемый сайт/репозиторий/продукт, используй `video_editor_capture` → `video_editor_proof`.
-10. `video_editor_look`: сначала preview, затем apply. `video_editor_sound`: спланируй и проверь SFX. Любое изменение enrichment автоматически аннулирует старый final visual approval.
-11. `video_editor_master` строит master candidate, запускает beat/sound/media gates, variants и thumbnails. Для новых jobs успешный render возвращает `needs_final_visual_qa`, а НЕ `mastered`.
-12. Обязательно вызови `video_editor_director_qa(stage="master")`, посмотри ВСЕ приложенные окна и, если доступен, прочитай full-video Gemini critic. Затем `video_editor_director_approve(stage="master")`; при наличии cloud report передай `cloud_critic_acknowledged=true`. Только `verdict=pass` по текущему artifact SHA даёт `state=mastered` и разрешает выдачу. При `fix` исправь enrichment/master и повтори, максимум два automatic correction loops.
+| Задача пользователя | Какой режим использовать |
+|---|---|
+| Нарезка присланных исходников с речью (Stories, кружки, интервью, говорящая голова) с быстрым контролем этапов | Пошаговый конвейер: `video_editor_prepare` → `takes` → `render` → `director_qa` → `captions`/`cards` → `master` |
+| Максимально сложный авторский монтаж исходников клиента «как живой монтажёр» с кастомными слоями Remotion/HyperFrames в фоне (15–45 мин) | Автономная студия: `video_editor_claude(task=..., files=[...])` (статус — `video_editor_claude_status`, ответы клиента на черновик — `video_editor_claude_answer`) |
+| Ролик с нуля без исходного спикера: моушн-графика, анимированный график, карточки цифр, титры поверх B-roll или озвучки | Сначала прочитай `skill_view("openmotion-modal")` → используй `video_editor_modal_render` (Modal.com) и `video_editor_broll` (Wan 3.0) |
+| Отдельный кинематографичный видеофон / B-roll (4–15 сек, text-to-video или image-to-video) | `video_editor_broll(prompt=..., seconds=5, ratio="9:16", reference_image_path=...)` |
+| Режиссёрский план раскадровки/озвучки (Opus 5.5) и дикторский голос для видеопроекта | `video_editor_direct` + `video_editor_voice` (каталог голосов — `video_editor_voices`) |
 
-## Visual reasoning
+---
 
-- Не «смотри» весь ролик кадр за кадром. Сначала reasoning по transcript, затем pixels только в местах, где они меняют решение.
-- Окно visual tool ограничено 30 секундами и 3-8 кадрами. Для seam обычно достаточно 2-4 секунд вокруг точки.
-- Красные линии на waveform означают реальные cut seams. Для cut/master кадры около seam автоматически приоритетнее равномерных samples.
-- Pixels отвечают на вопросы «как выглядит», transcript/audio отвечают на «что и когда сказано». Не подменяй одно другим.
-- Native full-video critic через Lingsuan/Gemini 3.8 Flash видит весь bounded proxy с аудио и оценивает общую режиссуру, pacing и композицию. Он не заменяет локальный seam QA и может быть отключён политикой профиля.
+## 2. Пошаговый монтаж исходников с речью (`video_editor_*`)
 
-## Жёсткие правила
+1. **`video_editor_prepare`**: передай локальные пути исходников и явный `language="ru"` (никогда не оставляй автоопределение языка). Основной ASR — OpenRouter Whisper Large V3 Turbo, резервный — локальный `whisper.cpp`.
+2. **`video_editor_takes`**: прочитай расшифровку всех дублей и учти сохранённый `taste` владельца.
+3. **`video_editor_timeline_view`**: точечно посмотри визуальные окна (до 30 сек, 3–8 кадров) на старте (хук первых 2.5 сек) и в спорных местах склейки, где важны жест, взгляд или пауза. Для исходников используй алиасы `source_01`, `source_02`.
+4. **Чистовой EDL и `video_editor_render`**: режь строго по смыслу и тишине между словами, без обрыва слов и без слов-паразитов («ну», «вот», «эм», «короче») в первой фразе.
+5. **Обязательный контроль склейки `video_editor_director_qa(stage="cut")`**:
+   - Изучи все приложенные визуальные окна склеек (красные линии на waveform) и вердикт полноэкранного видеокритика (`Native full-video critic`), если он приложен.
+   - Подтверди через `video_editor_director_approve(stage="cut", verdict="pass", cloud_critic_acknowledged=True)` (или исправь EDL при `verdict="fix"`, максимум 2 цикла автоисправления).
+6. **Обогащение (только после `state=verified`)**:
+   - `video_editor_captions` → вычитай каждый чанк → `video_editor_caption_approve` (исправь имена, бренды, термины; не сливай соседние чанки, правка до 4 слов).
+   - `video_editor_cards` — смысловые плашки и цифры. Если в речи упоминается реальный публичный сайт/продукт — сними живое подтверждение `video_editor_capture` → `video_editor_proof`.
+   - Для кинематографичных перебивок сгенерируй B-roll через `video_editor_broll` или моушн-вставку через `video_editor_modal_render`.
+   - `video_editor_look` (сначала preview, затем apply) и `video_editor_sound` (аккуратные SFX; **фоновую музыку BGM по умолчанию НЕ добавляй**, голос выводится чисто в `-14 LUFS`, если владелец явно не попросил музыку).
+7. **Финальный мастер и контроль**:
+   - `video_editor_master` собирает мастер-кандидат (`needs_final_visual_qa`).
+   - Обязательно вызови `video_editor_director_qa(stage="master")` → проверь ВСЕ окна (титры целиком в безопасной зоне `x: 84..996`, `y: 210..1610`, лицо не перекрыто, нет моргания на обложке) → `video_editor_director_approve(stage="master", verdict="pass", ...)`.
+   - Только после `state=mastered` отправь видео пользователю отдельной строкой `MEDIA:/абсолютный/путь/к/final.mp4`.
+   - Любые пожелания пользователя по стилю монтажа сохраняй через `video_editor_feedback(said=...)`.
 
-- Язык ASR всегда задавай явно. Не включай auto-language.
-- OpenRouter Turbo является latency-first primary. Local Whisper остаётся offline fallback; `transcription_quality` относится только к local fallback.
-- Не режь внутри слова или незавершённой мысли. Аудио является источником истины по времени.
-- Не принимай визуальные решения по одному transcript, если вопрос зависит от жеста, взгляда, framing, моргания или jump cut; используй timeline view.
-- Не строй captions/cards/sound поверх cut без действующего Director QA receipt. Approval привязан к SHA/размеру артефакта и автоматически становится недействительным после rerender.
-- Не придумывай скриншоты. `video_editor_capture` работает только с публичным HTTPS и блокирует private/local network.
-- Не запускай произвольный shell для proofread/capture/render. Все разрешённые операции уже завернуты в tools.
-- Музыку бери только из profile-owned audio path или отдельно утверждённой общей лицензированной библиотеки. Не скачивай случайную музыку из сети.
-- Если пользователь меняет вкус монтажа, вызывай `video_editor_feedback` и сохраняй его исходную формулировку в `said`.
-- Никогда не выдавай `needs_final_visual_qa` как готовый ролик. Перед выдачей нужен `state=mastered`, действующий final Director receipt, beat/sound/media gates и manifest. Выбери thumbnail без mid-blink.
+---
 
-## Что считать готовым
+## 3. Автономная студия монтажа (`video_editor_claude`)
 
-Готовый результат: связный cut, проверенные transcript seams и визуальная непрерывность, вычитанные титры, достаточное визуальное движение, real-page proof там, где звучат проверяемые утверждения, слышимые но не мешающие SFX, корректно ducked музыка при наличии, платформенные варианты и manifest.
+Используй `video_editor_claude(task=..., files=[...])`, когда пользователь прислал сырые видео и хочет глубокий студийный монтаж в фоне с кастомной графикой Remotion/HyperFrames и покадровой самопроверкой каждые 0.5 сек:
+- Передай подробное ТЗ на русском в `task` (формат, целевая длительность, стиль титров, акценты, нужны ли вопросы по черновику или сделать без остановок) и абсолютные пути исходников внутри домашней папки профиля в `files`.
+- Сразу сообщи пользователю по-русски, что студия запустила монтаж в фоне (обычно 15–45 минут), вы можете спокойно продолжать общение, а готовый ролик или черновик с вопросами придёт автоматически. **Не крути `video_editor_claude_status` в цикле ожидания!**
+- Вызывай `video_editor_claude_status(run_id=..., wait_seconds=0)` только если пользователь сам спросил, как идёт монтаж.
+- Если в чат пришло `[Уведомление видеомонтажёра] черновик` с вопросами студии — после ответа пользователя передай его ответ через `video_editor_claude_answer(run_id=..., text=...)`.

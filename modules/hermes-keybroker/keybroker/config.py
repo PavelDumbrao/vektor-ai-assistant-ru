@@ -122,6 +122,9 @@ class Route:
     max_body_mb: int = 64
     ladder: list[str] = field(default_factory=list)
     allow: list[RouteAllowRule] | str | None = None
+    extra_headers: dict[str, str] = field(default_factory=dict)
+    default_model: str = ""
+    allowed_models: list[str] = field(default_factory=list)
 
     def get_api_key(self) -> str | None:
         key = os.environ.get(self.auth.key_env)
@@ -246,6 +249,9 @@ class Route:
             max_body_mb=max_body_mb,
             ladder=ladder,
             allow=allow_val,
+            extra_headers={str(k): str(v) for k, v in (data.get("extra_headers") or {}).items()},
+            default_model=str(data.get("default_model") or ""),
+            allowed_models=[str(m) for m in (data.get("allowed_models") or []) if str(m).strip()],
         )
 
 

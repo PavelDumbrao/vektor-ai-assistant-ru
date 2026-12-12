@@ -1,0 +1,114 @@
+[
+  {
+    "id": "txnCCHHGKmYIwrn7HfHQ",
+    "name": "Alexandr Vlasov — диктор",
+    "lang": "ru",
+    "gender": "male",
+    "style": "диктор",
+    "default_stability": 0.55
+  },
+  {
+    "id": "0BcDz9UPwL3MpsnTeUlO",
+    "name": "Denis — рассказчик",
+    "lang": "ru",
+    "gender": "male",
+    "style": "рассказчик",
+    "default_stability": 0.55
+  },
+  {
+    "id": "rQOBu7YxCDxGiFdTm28w",
+    "name": "Artem Lebedev — подкаст",
+    "lang": "ru",
+    "gender": "male",
+    "style": "подкаст",
+    "default_stability": 0.55
+  },
+  {
+    "id": "3EuKHIEZbSzrHGNmdYsx",
+    "name": "Nikolay — YouTube/соцсети",
+    "lang": "ru",
+    "gender": "male",
+    "style": "YouTube/соцсети",
+    "default_stability": 0.55
+  },
+  {
+    "id": "hU3rD0Yk7DoiYULTX1pD",
+    "name": "Dmitry D — ТВ",
+    "lang": "ru",
+    "gender": "male",
+    "style": "ТВ",
+    "default_stability": 0.55
+  },
+  {
+    "id": "ogi2DyUAKJb7CEdqqvlU",
+    "name": "Stanislav — рассказчик",
+    "lang": "ru",
+    "gender": "male",
+    "style": "рассказчик",
+    "default_stability": 0.55
+  },
+  {
+    "id": "EXAVITQu4vr4xnSDxMaL",
+    "name": "Sarah",
+    "lang": "multi",
+    "gender": "female",
+    "style": "стандартный",
+    "default_stability": 0.55
+  },
+  {
+    "id": "Xb7hH8MSUJpSbSDYk0k2",
+    "name": "Alice",
+    "lang": "multi",
+    "gender": "female",
+    "style": "стандартный",
+    "default_stability": 0.55
+  },
+  {
+    "id": "XrExE9yKIg1WjnnlVkGX",
+    "name": "Matilda",
+    "lang": "multi",
+    "gender": "female",
+    "style": "стандартный",
+    "default_stability": 0.55
+  },
+  {
+    "id": "hpp4J3VqNfWAUOO0d1Us",
+    "name": "Bella",
+    "lang": "multi",
+    "gender": "female",
+    "style": "стандартный",
+    "default_stability": 0.55
+  },
+  {
+    "id": "cgSgspJ2msm6clMCkdW9",
+    "name": "Jessica",
+    "lang": "multi",
+    "gender": "female",
+    "style": "стандартный",
+    "default_stability": 0.55
+  },
+  {
+    "id": "ymDCYd8puC7gYjxIamPt",
+    "name": "Marina — мягкий тёплый голос рассказчицы",
+    "lang": "ru",
+    "gender": "female",
+    "style": "narration",
+    "default_stability": 0.55
+  },
+  {
+    "id": "AB9XsbSA4eLG12t2myjN",
+    "name": "Larisa — молодой бодрый голос для соцсетей",
+    "lang": "ru",
+    "gender": "female",
+    "style": "social",
+    "default_stability": 0.25
+  },
+  {
+    "id": "gedzfqL7OGdPbwm0ynTP",
+    "name": "Nadia — энергичный чёткий голос для обучения",
+    "lang": "ru",
+    "gender": "female",
+    "style": "educational",
+    "default_stability": 0.4
+  }
+]

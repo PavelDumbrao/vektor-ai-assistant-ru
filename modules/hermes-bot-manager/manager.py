@@ -21,6 +21,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from hermes_instance import HermesInstance, normalize_bot_username, owner_for_telegram_id
 import i18n
+import forge_extensions as fext
 
 SECRET_FILE = Path('/etc/proai-hermes-manager.env')
 # PROAI_HERMES_MANAGER_ROOT exists for tests (tests/conftest.py points it at a temp dir); production uses the default.
@@ -44,7 +45,7 @@ PROVISION_DEADLINE_S = 1200
 PROVISION_START_GRACE_S = 60
 FLEET_POLICY = Path('/etc/proai-hermes-fleet-policy.json')
 RELEASE_ROOT = Path('/opt/vektor/releases')
-RELEASE_RE = re.compile(r'^hermes-[A-Za-z0-9_.-]{1,80}$')
+RELEASE_RE = re.compile(r'^hermes-[A-Za-z0-9_.-]{1,160}$')
 INSTANCE_OWNERS: set[int] | None = None
 RUNNING = True
 
@@ -295,6 +296,8 @@ def is_authorized_user(user_id: int, state: dict) -> bool:
     allowed = state.get('allowed_users', {})
     if str(uid) in allowed or uid in allowed:
         return True
+    if (fext.hb.load_billing().get('trials') or {}).get(str(uid), {}).get('status') == 'paid':
+        return True
     for item in state.get('managed', {}).values():
         if isinstance(item, dict):
             oid = item.get('owner_user_id') or item.get('owner_id')
@@ -314,9 +317,12 @@ def is_authorized_user(user_id: int, state: dict) -> bool:
 
 def access_denied(chat_id: int, locale: str = "ru") -> None:
     try:
-        send(chat_id, i18n.t(locale, 'access_denied'))
+        fext.show_trial_offer(send, chat_id, forge_webapp_url())
     except Exception:
-        pass
+        try:
+            send(chat_id, i18n.t(locale, 'access_denied'))
+        except Exception:
+            pass
 
 
 def find_profile_for_owner(user_id: int):
@@ -503,6 +509,9 @@ def managed_event(update: dict, state: dict):
     if not owner_id or not bot_id:
         return
 
+    if fext.try_rebind_managed_bot(api, send, update, state, save_state, main_menu(i18n.locale_for(owner_id, state, user))):
+        return
+
     if not is_authorized_user(owner_id, state):
         log_hire_event(bot_id, owner_id, 'unauthorized', 'access_denied')
         locale = i18n.locale_for(owner_id, state, user)
@@ -564,6 +573,9 @@ def main_menu(locale: str = "ru"):
              {'text': i18n.t(locale, 'menu_how'), 'callback_data': 'how'}],
             [{'text': i18n.t(locale, 'menu_security'), 'callback_data': 'security'},
              {'text': i18n.t(locale, 'menu_help'), 'callback_data': 'help'}],
+            [{'text': '🎓 Обучение и видеоуроки', 'callback_data': 'training'}],
+            [{'text': '💳 Подписка', 'callback_data': 'sub_menu'},
+             {'text': '👑 Владение ботом', 'callback_data': 'bot_ownership'}],
             [{'text': i18n.t(locale, 'menu_language'), 'callback_data': 'language'}],
         ]
     }
@@ -1064,6 +1076,29 @@ def handle_message(msg: dict, state: dict):
         send(chat_id, result, main_menu(locale))
         return
 
+    if command == '/costs' and is_admin(user_id):
+        arg_p = (parts[1].strip().lower() if len(parts) > 1 else 'month')
+        fext.show_costs_analytics(send, chat_id, arg_p if arg_p in {'day','week','month','all'} else 'month')
+        return
+    if command in {'/billing', '/pause', '/resume', '/paylink'}:
+        if not is_admin(user_id):
+            access_denied(chat_id, locale)
+            return
+        fext.handle_admin_billing_command(command, parts, chat_id, state, send, main_menu(locale))
+        return
+
+    if command in {'/training', '/learn'}:
+        fext.show_training(send, chat_id, forge_webapp_url(), main_menu(locale))
+        return
+
+    if command in {'/sub', '/subscription', '/pay'}:
+        fext.show_subscription_menu(send, chat_id, user_id, state, forge_webapp_url())
+        return
+
+    if command in {'/transfer', '/ownership'}:
+        fext.show_bot_ownership_menu(send, chat_id, user_id, state)
+        return
+
     if command == '/tenants':
         if not is_admin(user_id):
             access_denied(chat_id, locale)
@@ -1309,9 +1344,36 @@ def handle_callback(q: dict, state: dict):
         answer_callback(callback_id, 'Access denied')
         return
 
+    if data == 'buy_trial_1490':
+        answer_callback(callback_id)
+        try:
+            lobj = fext.hb.ensure_trial_payment_link(user_id)
+            send(
+                chat_id,
+                f"🚀 <b>Пробный первый месяц Hermes — {fext.hb.TRIAL_PRICE_RUB} ₽</b> (далее {fext.hb.MONTH_PRICE_RUB} ₽/мес)\n\n"
+                "Оплатите по защищённой ссылке Prodamus ниже. Сразу после оплаты бот автоматически откроет создание вашего AI-ассистента:",
+                {'inline_keyboard': [
+                    [{'text': f'💳 Оплатить {fext.hb.TRIAL_PRICE_RUB} ₽ (Prodamus)', 'url': lobj['payment_url']}],
+                    [{'text': '🎓 Обучение и видеоуроки', 'callback_data': 'training'}],
+                ]},
+            )
+        except Exception as exc:
+            send(chat_id, f"Не удалось сформировать ссылку: <code>{html.escape(str(exc)[:100])}</code>")
+        return
+
+    if data == 'training':
+        answer_callback(callback_id)
+        fext.show_training(send, chat_id, forge_webapp_url(), main_menu(i18n.locale_for(user_id, state, user)))
+        return
+
+    if data in {'guide:1', 'guide:2'}:
+        answer_callback(callback_id)
+        fext.send_video_guide(load_token(), chat_id, data.split(':', 1)[1], send)
+        return
+
     # Do not save locale for unauthorized users
     if not is_authorized_user(user_id, state):
-        answer_callback(callback_id, 'Access denied')
+        answer_callback(callback_id)
         locale = i18n.locale_for(user_id, state, user)
         access_denied(chat_id, locale)
         return
@@ -1359,6 +1421,45 @@ def handle_callback(q: dict, state: dict):
         send(chat_id, i18n.t(locale, 'security'), main_menu(locale))
     elif data == 'help':
         send(chat_id, i18n.t(locale, 'help'), main_menu(locale))
+    elif data == 'back_main':
+        send(chat_id, welcome_text(locale), main_menu(locale))
+    elif data.startswith('costs:') and is_admin(user_id):
+        fext.show_costs_analytics(send, chat_id, data.split(':', 1)[1])
+    elif data == 'sub_menu':
+        fext.show_subscription_menu(send, chat_id, user_id, state, forge_webapp_url())
+    elif data == 'bot_ownership':
+        fext.show_bot_ownership_menu(send, chat_id, user_id, state)
+    elif data == 'rebind_start':
+        entry = fext.find_user_profile_entry(user_id, state)
+        if not entry:
+            show_create(chat_id, user, state)
+        else:
+            state.setdefault('rebind_requests', {})[str(user_id)] = {
+                'profile': entry['profile'],
+                'requested_at': int(time.time()),
+            }
+            save_state(state)
+            ask_hire_name(chat_id, user_id, state)
+    elif data == 'request_botfather_transfer':
+        entry = fext.find_user_profile_entry(user_id, state)
+        if entry:
+            uname = entry.get('username') or ''
+            prof = entry.get('profile') or ''
+            u_handle = ('@' + user['username']) if user.get('username') else f"ID {user_id}"
+            send(
+                PAVEL_ID,
+                f"👑 <b>Запрос на передачу прав @BotFather (Transfer Ownership)</b>\n\n"
+                f"Клиент: <b>{html.escape(u_handle)}</b> (<code>{user_id}</code>)\n"
+                f"Профиль: <code>{html.escape(str(prof))}</code>\n"
+                f"Бот для передачи: <b>@{html.escape(str(uname))}</b>\n\n"
+                f"Шаги в @BotFather: <code>/mybots</code> → <code>@{html.escape(str(uname))}</code> → <b>Transfer Ownership</b> → <code>{html.escape(u_handle)}</code>.",
+            )
+            send(
+                chat_id,
+                f"✅ Запрос на передачу прав на <b>@{html.escape(str(uname))}</b> отправлен Павлу.\n"
+                "Убедитесь, что у вас в Telegram включена двухфакторная защита (облачный пароль) и вы хотя бы раз отправляли сообщение этому боту.",
+                main_menu(locale),
+            )
 
 
 def process_update(update: dict, state: dict):

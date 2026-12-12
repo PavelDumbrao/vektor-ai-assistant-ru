@@ -61,9 +61,9 @@ def test_primary_success_never_calls_lingsuan(monkeypatch, provider):
     result = provider.generate("portrait", aspect_ratio="square")
     assert result["success"] is True
     assert result["provider"] == "grsai"
-    assert result["model"] == "gpt-image-2.5"
+    assert result["model"] == "nano-banana-3"
     assert len(calls) == 1
-    assert calls[0][0].endswith("/v1/draw/completions")
+    assert calls[0][0].endswith("/v1/draw/nano-banana")
 
 
 def test_primary_http_error_uses_flare(monkeypatch, provider):
@@ -71,7 +71,7 @@ def test_primary_http_error_uses_flare(monkeypatch, provider):
     encoded = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"x" * 40).decode()
     def fake_post(url, **kwargs):
         calls.append((url, kwargs.get("json", {})))
-        if url.endswith("/v1/draw/completions"):
+        if "/v1/draw/" in url:
             return FakeResponse(503, {})
         return FakeResponse(200, {"data": [{"b64_json": encoded}]})
 
@@ -79,10 +79,10 @@ def test_primary_http_error_uses_flare(monkeypatch, provider):
     result = provider.generate("portrait", aspect_ratio="square")
     assert result["success"] is True
     assert result["provider"] == "lingsuan"
-    assert result["model"] == "gpt-image-2.5-flare"
-    assert result["fallback_stage"] == "fallback_1"
+    assert result["model"] == "gpt-image-2.6"
+    assert result["fallback_stage"] == "fallback_1_ls_26"
     assert [payload.get("model") for _, payload in calls] == [
-        "gpt-image-2.5", "gpt-image-2.5-flare",
+        "nano-banana-3", "gpt-image-2.6",
     ]
 
 
@@ -93,17 +93,17 @@ def test_flare_failure_uses_flare_firefly(monkeypatch, provider):
     def fake_post(url, **kwargs):
         payload = kwargs.get("json", {})
         calls.append((url, payload))
-        if url.endswith("/v1/draw/completions"):
+        if "/v1/draw/" in url:
             return FakeResponse(503, {})
-        if payload.get("model") == "gpt-image-2.5-flare":
+        if payload.get("model") == "gpt-image-2.6":
             return FakeResponse(502, {})
         return FakeResponse(200, {"data": [{"b64_json": encoded}]})
     monkeypatch.setattr(requests, "post", fake_post)
     result = provider.generate("portrait", aspect_ratio="square")
     assert result["success"] is True
     assert result["provider"] == "lingsuan"
-    assert result["model"] == "gpt-image-2.5-flare-firefly"
-    assert result["fallback_stage"] == "fallback_2"
+    assert result["model"] == "gpt-image-2.5-flare"
+    assert result["fallback_stage"] == "fallback_2_ls_25"
 
 
 def test_reference_edit_does_not_auto_fallback(monkeypatch, provider):
@@ -118,9 +118,8 @@ def test_reference_edit_does_not_auto_fallback(monkeypatch, provider):
         "edit this", image_url="data:image/png;base64,AAAA", aspect_ratio="square"
     )
     assert result["success"] is False
-    assert result["provider"] == "grsai"
-    assert result["error_type"] == "api_error"
-    assert len(calls) == 1
+    assert result["error_type"] in {"api_error", "fallback_exhausted"}
+    assert len(calls) == 2 and all("grsaiapi.com" in u for u in calls)
 
 
 def test_read_timeout_does_not_start_paid_fallback(monkeypatch, provider):
@@ -149,6 +148,6 @@ def test_missing_grsai_key_can_use_lingsuan(monkeypatch, provider):
     result = provider.generate("portrait", aspect_ratio="square")
     assert result["success"] is True
     assert result["provider"] == "lingsuan"
-    assert result["model"] == "gpt-image-2.5-flare"
+    assert result["model"] == "gpt-image-2.6"
     assert len(calls) == 1
     assert calls[0][0].endswith("/v1/images/generations")

@@ -1,5 +1,5 @@
 name: video-editor
-version: 0.6.0
+version: 0.7.0-dev
 kind: standalone
 description: Safe transcript-first talking-head editor with mandatory artifact-bound Director QA, optional native full-video Gemini critic, native visual reasoning, enrichment and verified master rendering.
 author: ProAI
@@ -8,6 +8,7 @@ provides_tools:
   - video_editor_takes
   - video_editor_timeline_view
   - video_editor_director_qa
+  - video_editor_direct
   - video_editor_director_approve
   - video_editor_render
   - video_editor_status
@@ -20,3 +21,8 @@ provides_tools:
   - video_editor_sound
   - video_editor_look
   - video_editor_master
+  - video_editor_voice
+  - video_editor_voices
+  - video_editor_claude
+  - video_editor_claude_status
+  - video_editor_claude_answer

@@ -13,11 +13,13 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 HOST = os.getenv("VEKTOR_VIDEO_ASR_HOST", "127.0.0.1")
 PORT = int(os.getenv("VEKTOR_VIDEO_ASR_PORT", "8777"))
 MODEL = "openai/whisper-large-v3-turbo"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/audio/transcriptions"
+COST_INGEST_URL = os.getenv("PROAI_KEYBROKER_INGEST_URL", "http://127.0.0.1:21000/ingest")
 PRIVATE_ROOT = Path(os.getenv("VEKTOR_VIDEO_PRIVATE_ROOT", "/opt/vektor/video-editor/private"))
 CLIENT_ROOT = PRIVATE_ROOT / "clients"
 MAX_BODY = min(4 * 1024 * 1024, max(256 * 1024, int(os.getenv("VEKTOR_VIDEO_ASR_MAX_BODY", str(4 * 1024 * 1024)))))
@@ -28,6 +30,41 @@ UPSTREAM_TIMEOUT = min(120.0, max(10.0, float(os.getenv("VEKTOR_VIDEO_ASR_UPSTRE
 PROFILE_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 FORMATS = {"wav", "mp3", "flac", "m4a", "ogg", "webm", "aac"}
 GATE = threading.BoundedSemaphore(max(1, MAX_CONCURRENCY))
+
+
+def _report_cost(event: dict[str, Any]) -> None:
+    payload = {
+        "ts": float(event.get("ts") or time.time()),
+        "client": str(event.get("client") or "unknown"),
+        "source": str(event.get("source") or "asr_broker"),
+        "category": str(event.get("category") or "asr"),
+        "provider": str(event.get("provider") or "openrouter"),
+        "model": str(event.get("model") or MODEL),
+        "prompt_tokens": int(event.get("prompt_tokens") or 0),
+        "completion_tokens": int(event.get("completion_tokens") or 0),
+        "chars": int(event.get("chars") or 0),
+        "audio_sec": round(float(event.get("audio_sec") or 0.0), 4),
+        "video_sec": round(float(event.get("video_sec") or 0.0), 4),
+        "render_sec": round(float(event.get("render_sec") or 0.0), 4),
+        "cost_usd": round(float(event.get("cost_usd") or 0.0), 8),
+        "status": int(event.get("status") or 200),
+    }
+
+    def _send() -> None:
+        try:
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            req = urllib.request.Request(
+                COST_INGEST_URL,
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                resp.read(256)
+        except Exception:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
 
 
 def _secure_regular(path: Path, *, expected_uid: int = 0, max_bytes: int = 4096) -> os.stat_result:
@@ -78,11 +115,36 @@ def _client_token(profile: str) -> str:
     return value
 
 
+def _authorized_profile(headers) -> tuple[bool, str]:
+    profile = str(headers.get("X-Vektor-Profile", "")).strip().lower()
+    supplied = (
+        str(headers.get("X-Vektor-ASR-Token", "")).strip()
+        or str(headers.get("X-Vektor-Token", "")).strip()
+        or str(headers.get("Authorization", "")).removeprefix("Bearer ").strip()
+    )
+    if not supplied:
+        return False, ""
+    if profile:
+        expected = _client_token(profile)
+        return bool(expected and hmac.compare_digest(supplied, expected)), profile
+    try:
+        for path in CLIENT_ROOT.glob("*.token"):
+            if path.name.endswith(".voice.token"):
+                continue
+            cand = path.stem.lower()
+            if not PROFILE_RE.fullmatch(cand):
+                continue
+            expected = _client_token(cand)
+            if expected and hmac.compare_digest(supplied, expected):
+                return True, cand
+    except OSError:
+        pass
+    return False, ""
+
+
 def _authorized(headers) -> bool:
-    profile = str(headers.get("X-Vektor-Profile", "")).strip()
-    supplied = str(headers.get("X-Vektor-ASR-Token", "")).strip()
-    expected = _client_token(profile)
-    return bool(expected and supplied and hmac.compare_digest(supplied, expected))
+    ok, _ = _authorized_profile(headers)
+    return ok
 
 
 def _json_bytes(payload: dict) -> bytes:
@@ -147,7 +209,7 @@ class BrokerServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "VektorVideoASR/1.1"
+    server_version = "VektorVideoASR/1.2"
 
     def log_message(self, fmt: str, *args) -> None:
         return
@@ -179,7 +241,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/v1/transcribe":
             self._reply(404, {"ok": False, "error": "not_found"})
             return
-        if not _authorized(self.headers):
+        authorized, profile = _authorized_profile(self.headers)
+        if not authorized:
             self._reply(403, {"ok": False, "error": "forbidden"})
             return
         audio_format = self.headers.get("X-Audio-Format", "").strip().lower()
@@ -205,6 +268,33 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(400, {"ok": False, "error": "short_body"})
                 return
             result = _post_openrouter(audio, audio_format, language)
+            usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+            duration_sec = 0.0
+            try:
+                duration_sec = max(0.0, float(result.get("duration") or 0.0))
+            except (TypeError, ValueError):
+                duration_sec = 0.0
+            prompt_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+            completion_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+            raw_cost = usage.get("cost") if usage.get("cost") is not None else usage.get("total_cost")
+            try:
+                cost_usd = float(raw_cost) if raw_cost is not None else 0.0
+            except (TypeError, ValueError):
+                cost_usd = 0.0
+            if cost_usd <= 0.0:
+                cost_usd = duration_sec * (0.04 / 3600.0)
+            _report_cost({
+                "client": profile,
+                "source": "asr_broker",
+                "category": "asr",
+                "provider": "openrouter",
+                "model": MODEL,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "audio_sec": duration_sec,
+                "cost_usd": cost_usd,
+                "status": 200,
+            })
             self._reply(200, {
                 "ok": True,
                 "model": MODEL,
@@ -214,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                 "duration": result.get("duration"),
                 "words": result.get("words") or [],
                 "segments": result.get("segments") or [],
-                "usage": result.get("usage") or {},
+                "usage": usage,
             })
         except Exception as exc:
             self._reply(502, {"ok": False, "error": str(exc)[:120]})

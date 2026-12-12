@@ -391,7 +391,7 @@ def test_api_handler_timeout_is_10():
 
 def test_api_semaphore_overflow_returns_503(monkeypatch):
     # Acquire all 32 permits
-    permits = [api._HANDLER_SEMAPHORE.acquire(blocking=False) for _ in range(32)]
+    permits = [api._HANDLER_SEMAPHORE.acquire(blocking=False) for _ in range(128)]
     assert all(permits)
 
     try:
@@ -412,7 +412,7 @@ def test_api_semaphore_overflow_returns_503(monkeypatch):
         assert b"503 Service Unavailable" in dummy_req.written
         assert b"server_overloaded" in dummy_req.written
     finally:
-        for _ in range(32):
+        for _ in range(128):
             api._HANDLER_SEMAPHORE.release()
 
 

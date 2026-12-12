@@ -4,9 +4,10 @@ import json
 import logging
 from typing import Any, Callable
 
-from . import director, engine, enrichment, visual
+from . import claude_studio, director, engine, enrichment, visual, voice
 from .phase2_schemas import (CAPTIONS_SCHEMA, CAPTION_APPROVE_SCHEMA, CARDS_SCHEMA, CAPTURE_SCHEMA, PROOF_SCHEMA, SOUND_SCHEMA, MASTER_SCHEMA)
 from .look_schema import LOOK_SCHEMA
+from . import cloud_video
 
 logger = logging.getLogger(__name__)
 
@@ -58,15 +59,30 @@ DIRECTOR_QA_SCHEMA = {
     },
 }
 
+DIRECT_SCHEMA = {
+    "name": "video_editor_direct",
+    "description": "Opus Director: creative cutting, visual QA and enrichment decisions by Claude Opus 5.5. Stage 'cut' authors EDL. Stage 'qa_cut' and 'qa_master' give visual verdicts. Stages 'captions', 'motion', 'look', 'sound' and 'voice' author signed plans (plan_id) for the matching tool; run them only after the cut is verified.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "job_id": {"type": "string"},
+            "stage": {"type": "string", "enum": ["cut", "qa_cut", "qa_master", "captions", "motion", "look", "sound", "voice"]},
+            "brief": {"type": "string", "maxLength": 1000, "description": "Optional customer brief or instructions (<= 1000 chars)."},
+        },
+        "required": ["job_id", "stage"],
+    },
+}
+
 DIRECTOR_APPROVE_SCHEMA = {
     "name": "video_editor_director_approve",
-    "description": "Record the visual verdict for the exact artifact shown by video_editor_director_qa. Approval is bound to the artifact SHA and becomes invalid after rerendering.",
+    "description": "Approve or reject the visual artifact reviewed by Director QA. In opus mode, takes verdict strictly from plan_id authored by video_editor_direct(qa_cut|qa_master).",
     "parameters": {
         "type": "object",
         "properties": {
             "job_id": {"type": "string"},
             "stage": {"type": "string", "enum": ["cut", "master"]},
             "qa_token": {"type": "string", "minLength": 16, "maxLength": 256},
+            "plan_id": {"type": "string", "description": "Plan ID from video_editor_direct stage=qa_cut or qa_master (required in opus mode)."},
             "verdict": {"type": "string", "enum": ["pass", "fix"]},
             "summary": {"type": "string", "minLength": 8, "maxLength": 1200},
             "cloud_critic_acknowledged": {"type": "boolean", "default": False, "description": "Set true only after reading the native Gemini full-video critic report when one was attached by Director QA."},
@@ -82,7 +98,7 @@ DIRECTOR_APPROVE_SCHEMA = {
                 "required": ["category", "severity", "detail"],
             }},
         },
-        "required": ["job_id", "stage", "qa_token", "verdict", "summary"],
+        "required": ["job_id", "stage", "qa_token"],
     },
 }
 
@@ -114,17 +130,18 @@ RANGE_PROPERTIES = {
 
 RENDER_SCHEMA = {
     "name": "video_editor_render",
-    "description": "Render a model-authored EDL, then re-transcribe every seam and check repeated words/audio pops. The model must still read seam text for semantic clause completeness before presenting the cut.",
+    "description": "Render a video edit cut. In default opus mode, renders strictly from plan_id authored by video_editor_direct. In legacy mode, accepts raw ranges.",
     "parameters": {
         "type": "object",
         "properties": {
             "job_id": {"type": "string"},
-            "ranges": {"type": "array", "minItems": 1, "maxItems": 80, "items": {"type": "object", "properties": RANGE_PROPERTIES, "required": ["source", "start", "end"]}},
+            "plan_id": {"type": "string", "description": "Plan ID from video_editor_direct stage=cut (required in opus mode)."},
+            "ranges": {"type": "array", "minItems": 1, "maxItems": 80, "items": {"type": "object", "properties": RANGE_PROPERTIES, "required": ["source", "start", "end"]}, "description": "Legacy manual EDL ranges (rejected in opus mode)."},
             "speed": {"type": "number", "minimum": 0.75, "maximum": 1.5, "default": 1.0},
             "grade": {"type": "string", "enum": ["none", "neutral_punch", "warm_lift"], "default": "none"},
             "preview": {"type": "boolean", "default": False},
         },
-        "required": ["job_id", "ranges"],
+        "required": ["job_id"],
     },
 }
 
@@ -178,7 +195,17 @@ def _guard(fn: Callable[..., dict[str, Any]], args: dict[str, Any]) -> str:
     return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
 
+def _claude_guard(fn: Callable[[dict[str, Any]], dict[str, Any]], args: dict[str, Any]) -> str:
+    try:
+        result = fn(args)
+    except (claude_studio.ClaudeStudioError, ValueError) as exc:
+        logger.warning("claude studio tool failed: %s", exc)
+        result = {"ok": False, "error": str(exc)}
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+
 def register(ctx: Any) -> None:
+    claude_studio.attach(ctx)
     ctx.register_tool(name="video_editor_prepare", toolset="video_editor", schema=PREPARE_SCHEMA,
                       handler=lambda args, **_: _guard(engine.prepare, args), check_fn=engine.runtime_ready,
                       description="Prepare talking-head footage into transcript + cut points.", emoji="🎬")
@@ -191,6 +218,9 @@ def register(ctx: Any) -> None:
     ctx.register_tool(name="video_editor_director_qa", toolset="video_editor", schema=DIRECTOR_QA_SCHEMA,
                       handler=lambda args, **_: _director_guard(args), check_fn=engine.runtime_ready,
                       description="Run mandatory artifact-bound visual Director QA plus optional native full-video critic.", emoji="🎬", timeout_seconds=420)
+    ctx.register_tool(name="video_editor_direct", toolset="video_editor", schema=DIRECT_SCHEMA,
+                      handler=lambda args, **_: _guard(director.direct, args), check_fn=engine.runtime_ready,
+                      description="Opus Director: creative cutting and visual QA decisions by Claude Opus 5.5.", emoji="🎭", timeout_seconds=950)
     ctx.register_tool(name="video_editor_director_approve", toolset="video_editor", schema=DIRECTOR_APPROVE_SCHEMA,
                       handler=lambda args, **_: _guard(director.approve, args), check_fn=engine.runtime_ready,
                       description="Approve or reject the exact visual artifact reviewed by Director QA.", emoji="🧿")
@@ -227,4 +257,20 @@ def register(ctx: Any) -> None:
     ctx.register_tool(name="video_editor_master", toolset="video_editor", schema=MASTER_SCHEMA,
                       handler=lambda args, **_: _guard(enrichment.master, args), check_fn=engine.runtime_ready,
                       description="Render the final enriched video package.", emoji="🎞️", timeout_seconds=1200)
+    ctx.register_tool(name="video_editor_voice", toolset="video_editor", schema=voice.VOICE_SCHEMA,
+                      handler=lambda args, **_: _guard(lambda **kw: voice.synthesize(kw), args), check_fn=engine.runtime_ready,
+                      description="Synthesize a Russian voice-over with ElevenLabs v4 Turbo (catalog voices only) and verify it with ASR.", emoji="🎙️", timeout_seconds=300)
+    ctx.register_tool(name="video_editor_voices", toolset="video_editor", schema=voice.VOICES_SCHEMA,
+                      handler=lambda args, **_: _guard(lambda **kw: voice.list_voices(kw), args), check_fn=engine.runtime_ready,
+                      description="List the allowed voice-over voices.", emoji="🗣️")
+    ctx.register_tool(name="video_editor_claude", toolset="video_editor", schema=claude_studio.CLAUDE_SCHEMA,
+                      handler=lambda args, **_: _claude_guard(claude_studio.start, args), check_fn=claude_studio.available,
+                      description="Hand the whole edit to Claude (Opus 5.5) working like a human editor in a sandbox.", emoji="🎬")
+    ctx.register_tool(name="video_editor_claude_status", toolset="video_editor", schema=claude_studio.CLAUDE_STATUS_SCHEMA,
+                      handler=lambda args, **_: _claude_guard(claude_studio.status, args), check_fn=claude_studio.available,
+                      description="What the background Claude editor is doing now, or its finished files.", emoji="⏳", timeout_seconds=660)
+    ctx.register_tool(name="video_editor_claude_answer", toolset="video_editor", schema=claude_studio.CLAUDE_ANSWER_SCHEMA,
+                      handler=lambda args, **_: _claude_guard(claude_studio.answer, args), check_fn=claude_studio.available,
+                      description="Pass the user's reply to the editor's preview questions into the running edit.", emoji="💬")
+    cloud_video.register_tools(ctx)
     logger.info("Shared video editor registered (runtime_ready=%s)", engine.runtime_ready())

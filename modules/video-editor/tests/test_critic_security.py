@@ -46,6 +46,8 @@ def test_model_fallback_moves_to_next_3_8_tier_on_524(tmp_path, monkeypatch):
     proxy = tmp_path / "proxy.mp4"
     proxy.write_bytes(b"video")
     monkeypatch.setattr(broker, "_lingsuan_key", lambda: "k" * 40)
+    if hasattr(broker, "_unorouter_key"):
+        monkeypatch.setattr(broker, "_unorouter_key", lambda: "u" * 40)
     monkeypatch.setattr(broker.time, "sleep", lambda _value: None)
     calls = []
 

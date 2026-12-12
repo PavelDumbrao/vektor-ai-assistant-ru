@@ -27,8 +27,9 @@ import urllib.request
 from pathlib import Path
 import base64
 import sys as _sys
-if '/opt/proai-hermes-manager' not in _sys.path:
-    _sys.path.insert(0, '/opt/proai-hermes-manager')
+for _cand_dir in (str(Path(__file__).resolve().parents[1] / "hermes-bot-manager"), "/opt/proai-hermes-manager"):
+    if Path(_cand_dir).is_dir() and _cand_dir not in _sys.path:
+        _sys.path.insert(0, _cand_dir)
 import hermes_billing as _hb
 from typing import Any
 

@@ -1,0 +1,17 @@
+[Unit]
+Description=ProAI video studio: sandboxed Claude editor service (replaces vclaude-broker on 8783)
+After=network-online.target vclaude-keyproxy.service
+Wants=vclaude-keyproxy.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/vektor-dev/studio/studio/service.py
+Environment=STUDIO_SRC=/opt/vektor-dev/studio
+Environment=STUDIO_MAX_BUDGET_USD=6
+Environment=STUDIO_PREVIEW_WAIT_SEC=900
+Restart=on-failure
+RestartSec=3
+User=root
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

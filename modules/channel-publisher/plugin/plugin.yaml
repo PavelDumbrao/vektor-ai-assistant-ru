@@ -1,0 +1,11 @@
+name: channel-publisher
+version: 1.0.0
+kind: standalone
+description: Безопасная двухэтапная публикация постов в привязанный Telegram-канал владельца через черновик и явное подтверждение в личном чате.
+author: ProAI
+provides_tools:
+  - channel_check_access
+  - channel_stage_draft
+  - channel_publish_draft
+hooks:
+  - pre_llm_call

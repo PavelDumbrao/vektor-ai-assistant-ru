@@ -1,0 +1,44 @@
+{
+ "id": "warm-film",
+ "source": "vertical",
+ "platform": "reels",
+ "title": "Тёплая плёнка",
+ "style": "warm-film",
+ "captions": {
+  "enabled": true,
+  "emphasis_max": 4,
+  "position_y": 1230
+ },
+ "hook": {
+  "required": false,
+  "max_lines": 2,
+  "max_chars": 14,
+  "zone_preference": [
+   "top"
+  ]
+ },
+ "motion_vocab": [
+  "LowerThird",
+  "PunchWord"
+ ],
+ "motion_density": {
+  "punch_min_gap_s": 10,
+  "max_items_per_10s": 1
+ },
+ "look": "warm_lift",
+ "pacing": {
+  "target_s": [
+   20,
+   35
+  ],
+  "cut_fillers": true,
+  "max_pause_s": 0.7,
+  "hook_first": true
+ },
+ "sound": {
+  "lufs": -14,
+  "true_peak": -1.5,
+  "music": "none"
+ },
+ "status": "draft"
+}

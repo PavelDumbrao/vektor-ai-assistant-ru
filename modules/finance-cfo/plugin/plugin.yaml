@@ -1,0 +1,8 @@
+name: finance-cfo
+version: 1.1.0
+kind: standalone
+description: Личный финансовый директор владельца профиля (бизнес + личное).
+author: ProAI
+provides_hooks:
+  - pre_llm_call
+provides_tools: [fin_add, fin_import_statement, fin_confirm_import, fin_discard_import, fin_report, fin_list, fin_update, fin_delete, fin_budget_set, fin_categories]

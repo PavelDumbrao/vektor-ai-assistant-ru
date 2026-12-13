@@ -9,7 +9,7 @@
    - tools/threat_patterns.py (Russian + Cyrillic-homoglyph threat detection)
    - agent/tool_dispatch_helpers.py (untrusted framing + MEDIA/tag breakout neutralization + active threat banner)
    - agent/prompt_builder.py (immutable PLATFORM_SECURITY_CONSTITUTION above SOUL.md)
-3. All 6 profiles (pavel, h5774831837, h5276700118, bebov, vyacheslav, salavat):
+3. All managed tenant profiles in /opt/vektor/profiles/*:
    - systemd 50-security-lock.conf (HERMES_LOCK_MODEL=1, HERMES_MEDIA_DELIVERY_STRICT=1, ReadOnlyPaths, InaccessiblePaths)
    - config.yaml hardening (skills.write_approval=true, group_allow_admin_from, clean user_allowed_commands)
 4. /opt/proai-hermes-manager/provisioner.py (so future Forge clients inherit the lock automatically)
@@ -30,8 +30,13 @@ RELEASES = [
     Path("/opt/vektor/releases/hermes-0.21.0-29112bef-vektor3-pavel-tglf2-vtm1-tgrel8-pmfix2-pi2-lm2-tgvid1-kb2-iq1/hermes-agent"),
     Path("/opt/vektor/releases/hermes-0.21.0-29112bef-vektor4-modern-tglf1-vtm1-tgrel2-pmfix2-pi2-li2-groupss3-lm2tkq1/hermes-agent"),
 ]
-ALL_PROFILES = ["pavel", "h5774831837", "h5276700118", "bebov", "vyacheslav", "salavat"]
-ACTIVE_SERVICES = ["pavel-hermes", "h5774831837-hermes", "h5276700118-hermes"]
+ALL_PROFILES = sorted(
+    p.name for p in Path("/opt/vektor/profiles").iterdir() if p.is_dir()
+) if Path("/opt/vektor/profiles").is_dir() else []
+ACTIVE_SERVICES = [
+    f"{p}-hermes" for p in ALL_PROFILES
+    if subprocess.run(["systemctl", "is-active", "--quiet", f"{p}-hermes"]).returncode == 0
+]
 TS = time.strftime("%Y%m%d_%H%M%S")
 
 
@@ -163,7 +168,7 @@ def _install_hermes_audit_jail():
 
     _ALLOWED_HERMES_SUBDIRS = tuple(
         _realpath(_os.path.join(_hermes_dir, sub))
-        for sub in ("cache", "audio_cache", "image_cache", "downloads", "video_editor", "bloks")
+        for sub in ("cache", "audio_cache", "image_cache", "downloads", "video_editor", "ceo_ops", "channel_publisher") + tuple(s.strip() for s in _os.environ.get("HERMES_EXTRA_STATE_SUBDIRS", "").split(",") if s.strip())
     )
     _ALLOWED_WRITE_ROOTS = (
         _workspace_dir,
@@ -513,7 +518,7 @@ def patch_release(rel: Path) -> None:
         if _res_s == _hh_real or _res_s.startswith(_hh_real + os.sep):
             _allowed_hh_reads = tuple(
                 os.path.realpath(os.path.join(_hh_real, _sub))
-                for _sub in ("cache", "audio_cache", "image_cache", "downloads", "video_editor", "bloks", "skills")
+                for _sub in ("cache", "audio_cache", "image_cache", "downloads", "video_editor", "ceo_ops", "channel_publisher", "skills") + tuple(s.strip() for s in os.environ.get("HERMES_EXTRA_STATE_SUBDIRS", "").split(",") if s.strip())
             )
             if not any(_res_s == _a or _res_s.startswith(_a + os.sep) for _a in _allowed_hh_reads):
                 return f"Access denied: {path} is a protected internal Hermes configuration/state file and cannot be read directly."
@@ -757,14 +762,17 @@ def harden_profiles_and_provisioner() -> None:
             f"/home/{prof}/.hermes/video_editor",
             f"/tmp/vkr/{uid}",
         ]
-        if (hh / "bloks").exists():
-            allow_dirs.append(f"/home/{prof}/.hermes/bloks")
+        for _state_sub in ("ceo_ops", "channel_publisher"):
+            if (hh / _state_sub).exists():
+                allow_dirs.append(f"/home/{prof}/.hermes/{_state_sub}")
         gw_cfg["media_delivery_allow_dirs"] = allow_dirs
 
         tg_cfg = cfg.setdefault("platforms", {}).setdefault("telegram", {})
         tg_extra = tg_cfg.setdefault("extra", {})
-        tg_extra["allow_admin_from"] = ["450206471"]
-        tg_extra["group_allow_admin_from"] = ["450206471"]
+        _tech_admin = (os.environ.get("HERMES_TECH_ADMIN_ID") or "").strip()
+        if _tech_admin:
+            tg_extra["allow_admin_from"] = [_tech_admin]
+            tg_extra["group_allow_admin_from"] = [_tech_admin]
         tg_extra["group_user_allowed_commands"] = ["help", "new", "stop"]
         cur_cmds = [str(c) for c in (tg_extra.get("user_allowed_commands") or []) if str(c) not in FORBIDDEN_USER_COMMANDS]
         tg_extra["user_allowed_commands"] = cur_cmds

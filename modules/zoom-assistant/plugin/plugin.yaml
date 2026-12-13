@@ -1,0 +1,11 @@
+name: zoom-assistant
+version: 1.0.0
+kind: standalone
+description: Safe Zoom meeting creation through Maton Zoom gateway.
+author: ProAI
+provides_tools:
+  - zoom_check
+  - zoom_create
+hooks:
+  - pre_llm_call
+  - pre_tool_call

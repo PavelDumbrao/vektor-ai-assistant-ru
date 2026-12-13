@@ -1,0 +1,46 @@
+{
+ "id": "clean-reels",
+ "source": "vertical",
+ "platform": "reels",
+ "title": "Чистый Reels",
+ "style": "clean",
+ "captions": {
+  "enabled": true,
+  "emphasis_max": 6,
+  "position_y": 1230
+ },
+ "hook": {
+  "required": true,
+  "max_lines": 3,
+  "max_chars": 14,
+  "zone_preference": [
+   "top",
+   "middle"
+  ]
+ },
+ "motion_vocab": [
+  "PunchWord",
+  "Counter",
+  "ListCard"
+ ],
+ "motion_density": {
+  "punch_min_gap_s": 8,
+  "max_items_per_10s": 2
+ },
+ "look": "none",
+ "pacing": {
+  "target_s": [
+   20,
+   35
+  ],
+  "cut_fillers": true,
+  "max_pause_s": 0.7,
+  "hook_first": true
+ },
+ "sound": {
+  "lufs": -14,
+  "true_peak": -1.5,
+  "music": "none"
+ },
+ "status": "draft"
+}

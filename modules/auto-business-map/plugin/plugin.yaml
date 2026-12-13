@@ -1,0 +1,5 @@
+name: auto-business-map
+version: 0.1.0
+kind: standalone
+description: Read-only Auto Business Map for owner business context.
+author: ProAI

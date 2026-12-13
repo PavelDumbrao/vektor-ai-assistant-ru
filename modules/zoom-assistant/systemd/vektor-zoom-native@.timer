@@ -1,0 +1,12 @@
+[Unit]
+Description=Poll Zoom via Maton for completed meeting transcripts for %i
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+Persistent=true
+Unit=vektor-zoom-native@%i.service
+
+[Install]
+WantedBy=timers.target

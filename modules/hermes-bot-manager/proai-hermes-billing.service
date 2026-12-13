@@ -1,0 +1,15 @@
+[Unit]
+Description=ProAI Hermes Forge Smart Billing-Pause Responder & Prodamus Auto-Unlock
+After=network-online.target proai-hermes-manager.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/proai-hermes-manager
+ExecStart=/usr/bin/python3 /opt/proai-hermes-manager/billing_daemon.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

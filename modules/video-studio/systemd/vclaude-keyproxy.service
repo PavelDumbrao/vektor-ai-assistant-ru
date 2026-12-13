@@ -1,0 +1,13 @@
+[Unit]
+Description=ProAI sandboxed Claude video agent: vclaude-keyproxy
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/vclaude/keyproxy.py
+Restart=on-failure
+RestartSec=3
+User=root
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

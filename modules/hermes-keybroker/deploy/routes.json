@@ -1,42 +1,726 @@
 {
   "routes": [
-    {"prefix": "/lingsuan/v1",      "upstream": "https://lingsuan.top/v1",      "kind": "openai",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "LLM_API_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/chat/completions$"}, {"methods": ["POST"], "path": "^/responses$"},
-               {"methods": ["POST"], "path": "^/embeddings$"}, {"methods": ["GET"], "path": "^/models(/[^/]+)?$"}]},
-    {"prefix": "/lingsuan-fb/v1",   "upstream": "https://lingsuan.top/v1",      "kind": "openai",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "FALLBACK_LLM_API_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/chat/completions$"}, {"methods": ["POST"], "path": "^/responses$"},
-               {"methods": ["GET"], "path": "^/models(/[^/]+)?$"}]},
-    {"prefix": "/lingsuan-opus/v1", "upstream": "https://api.lingsuan.si/v1",   "kind": "openai",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "LINGSUAN_OPUS_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/chat/completions$"}, {"methods": ["POST"], "path": "^/messages$"},
-               {"methods": ["GET"], "path": "^/models(/[^/]+)?$"}]},
-    {"prefix": "/unorouter/v1",     "upstream": "https://api.unorouter.com/v1", "kind": "openai",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "UNOROUTER_API_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/chat/completions$"}, {"methods": ["GET"], "path": "^/models(/[^/]+)?$"}]},
-    {"prefix": "/gemini/v1",        "upstream": "https://lingsuan.top/v1",      "kind": "openai",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "GEMINI_LLM_API_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/chat/completions$"}, {"methods": ["GET"], "path": "^/models(/[^/]+)?$"}]},
-    {"prefix": "/stt/v1",           "upstream": "https://openrouter.ai/api/v1", "kind": "stt",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "OPENROUTER_API_KEY"},
-     "ladder": ["openai/whisper-large-v3-turbo", "microsoft/mai-transcribe-2", "openai/whisper-large-v3"],
-     "allow": [{"methods": ["POST"], "path": "^/audio/transcriptions$"}]},
-    {"prefix": "/openrouter/v1",    "upstream": "https://openrouter.ai/api/v1", "kind": "openai",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "OPENROUTER_API_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/embeddings$"}]},
-    {"prefix": "/elevenlabs",       "upstream": "https://api.elevenlabs.io",    "kind": "elevenlabs",
-     "auth": {"header": "xi-api-key", "format": "{key}", "key_env": "ELEVENLABS_API_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/v1/text-to-speech/[A-Za-z0-9]+(/stream|/with-timestamps|/stream/with-timestamps)?$"},
-               {"methods": ["GET"], "path": "^/v1/voices(/[A-Za-z0-9]+)?$"}, {"methods": ["GET"], "path": "^/v1/models$"}]},
-    {"prefix": "/grsai",            "upstream": "https://grsaiapi.com",         "kind": "generic",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "GRSAI_API_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/v1/draw/completions$"}, {"methods": ["POST"], "path": "^/v1/draw/result$"}]},
-    {"prefix": "/lingsuan-image",   "upstream": "https://lingsuan.top",         "kind": "generic",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "LLM_API_KEY"},
-     "allow": [{"methods": ["POST"], "path": "^/v1/images/generations$"}]},
-    {"prefix": "/saver/mcp",        "upstream": "https://saver-mcp.proaicommunity.online/mcp", "kind": "mcp",
-     "auth": {"header": "Authorization", "format": "Bearer {key}", "key_env": "PROAISAVER_MCP_TOKEN"},
-     "allow": [{"methods": ["POST", "GET", "DELETE"], "path": "^/?$"}]}
+    {
+      "prefix": "/yiciyuang-opus/v1",
+      "upstream": "https://newapi.yiciyuang.com/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "YICIYUANG_CLAUDE_PROMO_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "claude-opus-5-5",
+      "allowed_models": [
+        "claude-opus-5-5",
+        "claude-opus-5.5"
+      ]
+    },
+    {
+      "prefix": "/yiciyuang-gpt/v1",
+      "upstream": "https://newapi.yiciyuang.com/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "YICIYUANG_GPT_PROMO_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "gpt-6.2-sol",
+      "allowed_models": [
+        "gpt-6.2-sol"
+      ]
+    },
+    {
+      "prefix": "/unorouter-opus/v1",
+      "upstream": "https://api.unorouter.com/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "UNOROUTER_API_KEY"
+      },
+      "extra_headers": {
+        "X-Group": "CC-duck-claude-opus-5.5"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "claude-opus-5.5",
+      "allowed_models": [
+        "claude-opus-5.5",
+        "claude-opus-5-5"
+      ]
+    },
+    {
+      "prefix": "/unorouter-sol/v1",
+      "upstream": "https://api.unorouter.com/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "UNOROUTER_API_KEY"
+      },
+      "extra_headers": {
+        "X-Group": "CX-cent-2-gpt-6.2-sol"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "gpt-6.2-sol",
+      "allowed_models": [
+        "gpt-6.2-sol"
+      ]
+    },
+    {
+      "prefix": "/unorouter-omni/v1",
+      "upstream": "https://api.unorouter.com/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "UNOROUTER_API_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "qwen3.8-omni-flash",
+      "allowed_models": [
+        "qwen3.8-omni-flash"
+      ]
+    },
+    {
+      "prefix": "/lingsuan-opus/v1",
+      "upstream": "https://lingsuan.top/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "LS_OPUS_078_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "claude-opus-5-5",
+      "allowed_models": [
+        "claude-opus-5-5",
+        "claude-opus-5.5"
+      ]
+    },
+    {
+      "prefix": "/lingsuan-opus-max/v1",
+      "upstream": "https://lingsuan.top/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "LS_OPUS_188_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "claude-opus-5-5",
+      "allowed_models": [
+        "claude-opus-5-5",
+        "claude-opus-5.5"
+      ]
+    },
+    {
+      "prefix": "/lingsuan-minimax/v1",
+      "upstream": "https://lingsuan.top/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "LINGSUAN_MINIMAX_03_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "MiniMax-M4",
+      "allowed_models": [
+        "MiniMax-M4"
+      ]
+    },
+    {
+      "prefix": "/lingsuan/v1",
+      "upstream": "https://lingsuan.top/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "LLM_API_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "gpt-6.2-sol",
+      "allowed_models": [
+        "gpt-6.2-sol",
+        "gpt-6.1-sol",
+        "gpt-5.6-sol",
+        "gpt-image-2.6"
+      ]
+    },
+    {
+      "prefix": "/lingsuan-fb/v1",
+      "upstream": "https://lingsuan.top/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "FALLBACK_LLM_API_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "MiniMax-M4",
+      "allowed_models": [
+        "MiniMax-M4",
+        "gpt-5.6-terra"
+      ]
+    },
+    {
+      "prefix": "/unorouter/v1",
+      "upstream": "https://api.unorouter.com/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "UNOROUTER_API_KEY"
+      },
+      "extra_headers": {
+        "X-Group": "CX-cent-2-gpt-6.2-sol"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "gpt-6.2-sol",
+      "allowed_models": [
+        "gpt-6.2-sol",
+        "claude-opus-5.5",
+        "qwen3.8-omni-flash"
+      ]
+    },
+    {
+      "prefix": "/gemini/v1",
+      "upstream": "https://lingsuan.top/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "GEMINI_LLM_API_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/chat/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/responses$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/messages$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/models(/[^/]+)?$"
+        }
+      ],
+      "default_model": "gemini-4-neon",
+      "allowed_models": [
+        "gemini-4-neon"
+      ]
+    },
+    {
+      "prefix": "/stt/v1",
+      "upstream": "https://openrouter.ai/api/v1",
+      "kind": "stt",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "OPENROUTER_API_KEY"
+      },
+      "ladder": [
+        "openai/whisper-large-v3-turbo",
+        "microsoft/mai-transcribe-2",
+        "openai/whisper-large-v3"
+      ],
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/audio/transcriptions$"
+        }
+      ]
+    },
+    {
+      "prefix": "/openrouter/v1",
+      "upstream": "https://openrouter.ai/api/v1",
+      "kind": "openai",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "OPENROUTER_API_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/embeddings$"
+        }
+      ],
+      "default_model": "openai/whisper-large-v3-turbo",
+      "allowed_models": [
+        "openai/whisper-large-v3-turbo",
+        "microsoft/mai-transcribe-2",
+        "openai/whisper-large-v3"
+      ]
+    },
+    {
+      "prefix": "/elevenlabs",
+      "upstream": "https://api.elevenlabs.io",
+      "kind": "elevenlabs",
+      "auth": {
+        "header": "xi-api-key",
+        "format": "{key}",
+        "key_env": "ELEVENLABS_API_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/v1/text-to-speech/[A-Za-z0-9]+(/stream|/with-timestamps|/stream/with-timestamps)?$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/v1/voices(/[A-Za-z0-9]+)?$"
+        },
+        {
+          "methods": [
+            "GET"
+          ],
+          "path": "^/v1/models$"
+        }
+      ]
+    },
+    {
+      "prefix": "/grsai",
+      "upstream": "https://grsaiapi.com",
+      "kind": "generic",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "GRSAI_API_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/v1/draw/nano-banana$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/v1/draw/completions$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/v1/draw/result$"
+        }
+      ]
+    },
+    {
+      "prefix": "/lingsuan-image",
+      "upstream": "https://lingsuan.top",
+      "kind": "generic",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "LLM_API_KEY"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/v1/images/generations$"
+        },
+        {
+          "methods": [
+            "POST"
+          ],
+          "path": "^/v1/images/edits$"
+        }
+      ]
+    },
+    {
+      "prefix": "/saver/mcp",
+      "upstream": "https://saver-mcp.proaicommunity.online/mcp",
+      "kind": "mcp",
+      "auth": {
+        "header": "Authorization",
+        "format": "Bearer {key}",
+        "key_env": "PROAISAVER_MCP_TOKEN"
+      },
+      "allow": [
+        {
+          "methods": [
+            "POST",
+            "GET",
+            "DELETE"
+          ],
+          "path": "^/?$"
+        }
+      ]
+    }
   ]
 }

@@ -1,0 +1,47 @@
+{
+ "id": "bold-reels",
+ "source": "vertical",
+ "platform": "reels",
+ "title": "Яркий Reels",
+ "style": "bold",
+ "captions": {
+  "enabled": true,
+  "emphasis_max": 10,
+  "position_y": 1230
+ },
+ "hook": {
+  "required": true,
+  "max_lines": 3,
+  "max_chars": 14,
+  "zone_preference": [
+   "top",
+   "middle"
+  ]
+ },
+ "motion_vocab": [
+  "PunchWord",
+  "Counter",
+  "ListCard",
+  "LowerThird"
+ ],
+ "motion_density": {
+  "punch_min_gap_s": 6,
+  "max_items_per_10s": 3
+ },
+ "look": "neutral_punch",
+ "pacing": {
+  "target_s": [
+   20,
+   35
+  ],
+  "cut_fillers": true,
+  "max_pause_s": 0.7,
+  "hook_first": true
+ },
+ "sound": {
+  "lufs": -14,
+  "true_peak": -1.5,
+  "music": "none"
+ },
+ "status": "draft"
+}

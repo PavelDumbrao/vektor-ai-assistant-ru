@@ -20,8 +20,13 @@ RELEASES = [
     Path("/opt/vektor/releases/hermes-0.21.0-29112bef-vektor3-pavel-tglf2-vtm1-tgrel8-pmfix2-pi2-lm2-tgvid1-kb2-iq1/hermes-agent"),
     Path("/opt/vektor/releases/hermes-0.21.0-29112bef-vektor4-modern-tglf1-vtm1-tgrel2-pmfix2-pi2-li2-groupss3-lm2tkq1/hermes-agent"),
 ]
-ALL_PROFILES = ["pavel", "h5774831837", "h5276700118", "bebov", "vyacheslav", "salavat"]
-ACTIVE_SERVICES = ["pavel-hermes", "h5774831837-hermes", "h5276700118-hermes"]
+ALL_PROFILES = sorted(
+    p.name for p in Path("/opt/vektor/profiles").iterdir() if p.is_dir()
+) if Path("/opt/vektor/profiles").is_dir() else []
+ACTIVE_SERVICES = [
+    f"{p}-hermes" for p in ALL_PROFILES
+    if subprocess.run(["systemctl", "is-active", "--quiet", f"{p}-hermes"]).returncode == 0
+]
 
 
 def backup_once(path: Path) -> None:
@@ -700,6 +705,64 @@ def main() -> None:
     patch_plugins_and_manager()
     restart_active_gateways()
     print("=== FULL RUSSIAN LOCALIZATION DEPLOYED & VERIFIED ===")
+
+
+
+
+STATUS_PHRASES_RU = 'status:\n- ещё в работе, продолжаю\n- выполняю задачу, шаг ещё идёт\n- шаг занимает чуть больше времени, продолжаю\n- проверяю данные\n- всё в порядке, процесс идёт\n- жду завершения тяжёлого шага\n- на связи, продолжаю сборку\n- даю инструменту спокойно завершиться\n- обрабатываю результат\n- секунду, рендер или запрос ещё выполняется\n- двигаюсь по шагам, прогресс есть\n- жду готовый ответ от сервиса\n- я здесь, проверяю детали\n- выполняется ресурсоёмкий этап\n- собираю точный и полезный результат\n- ответа от внешнего шага пока нет, жду\n- продолжаю проверку\n- жду завершения фоновой операции\n- этому шагу нужна ещё минута\n- процесс движется штатно\n- не завис, продолжаю выполнение\n- жду финальный файл или сводку\n- разбираю объёмный блок данных\n- секунду, длинный этап почти готов\n- ожидаю результат инструмента\n- прохожу тяжёлый этап обработки\n- занимает чуть дольше обычного, всё штатно\n- продолжаю проверку, всё под контролем\n- ещё выполняется\n- дожидаюсь завершения текущего шага\ngeneric:\n- беру в работу\n- секунду\n- уже проверяю\n- одну секунду\n- разбираюсь\n- выполняю по шагам\n- проверяю\n- в работе\n- один момент\n- смотрю детали\n- принял, проверяю\n- минуту, собираю данные\n- смотрю прямо сейчас\n- привожу в порядок\n- проверяю ключевые данные\n- секунду, уже делаю\n- внимательно проверяю\n- сверяю детали\n- собираю решение\n- продолжаю просмотр\n'
+
+
+def patch_status_phrases_and_voice_fallback(root: Path) -> None:
+    """Apply Russian gateway status_phrases.yaml, CONTEXT_OVERFLOW warning, and .ogg->.mp3 voice_messages_forbidden fallback."""
+    sp_file = root / "gateway/assets/status_phrases.yaml"
+    if sp_file.is_file():
+        sp_file.write_text(STATUS_PHRASES_RU, encoding="utf-8")
+
+    cc_file = root / "agent/conversation_compression.py"
+    if cc_file.is_file():
+        cc_txt = cc_file.read_text(encoding="utf-8")
+        cc_txt = re.sub(
+            r"CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE\s*=\s*\([^)]*\)",
+            (
+                'CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE = (\n'
+                '    "⚠ Контекст диалога превысил порог сжатия "\n'
+                '    "(~{tokens:,} токенов >= {threshold:,}), "\n'
+                '    "но автосжатие сейчас на короткой паузе ({reason}). "\n'
+                '    "Отправьте /new для чистого диалога "\n'
+                '    "или /compress для немедленного сжатия."\n'
+                ')'
+            ),
+            cc_txt,
+            count=1,
+        )
+        cc_file.write_text(cc_txt, encoding="utf-8")
+
+    ad_file = root / "plugins/platforms/telegram/adapter.py"
+    if ad_file.is_file():
+        ad_txt = ad_file.read_text(encoding="utf-8")
+        if "voice_messages_forbidden" not in ad_txt.lower():
+            needle = '                "[%s] Failed to send Telegram voice/audio, falling back to base adapter: %s",'
+            idx = ad_txt.find(needle)
+            if idx != -1:
+                end_exc = ad_txt.find("exc_info=True,", idx)
+                close_paren = ad_txt.find(")", end_exc) if end_exc != -1 else -1
+                if close_paren != -1:
+                    inject = """
+            if "voice_messages_forbidden" in str(e).lower():
+                if os.path.splitext(audio_path)[1].lower() in ('.ogg', '.opus'):
+                    _mp3_path = os.path.splitext(audio_path)[0] + ".mp3"
+                    try:
+                        import subprocess as _sp
+                        _sp.run(
+                            ["/usr/bin/ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-i", audio_path, "-vn", "-c:a", "libmp3lame", "-q:a", "3", _mp3_path],
+                            check=True,
+                            timeout=25,
+                        )
+                        return await self.send_voice(chat_id, _mp3_path, caption=caption, reply_to=reply_to, metadata=metadata)
+                    except Exception as _conv_err:
+                        logger.warning("[%s] Voice->MP3 fallback conversion failed: %s", self.name, _conv_err)"""
+                    ad_txt = ad_txt[: close_paren + 1] + inject + ad_txt[close_paren + 1 :]
+                    ad_file.write_text(ad_txt, encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,10 @@
+name: fathom-assistant
+version: 1.0.0
+kind: standalone
+description: Read-only Fathom meeting access and compact meeting bundles through Maton.
+author: ProAI
+provides_tools:
+  - fathom_recent_meetings
+  - fathom_meeting_summary
+  - fathom_meeting_transcript
+  - fathom_meeting_bundle
